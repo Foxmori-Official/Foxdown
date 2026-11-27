@@ -55,7 +55,7 @@ The desktop service listens on loopback by default. Task state and settings are 
 
 ## Build from source
 
-Use Node.js 22.12 or newer and npm on macOS or Windows:
+Use Node.js 24 LTS and npm on macOS or Windows. The minimum supported Node.js version is 22.12.
 
 ```sh
 git clone https://github.com/Foxmori-Official/Foxdown.git

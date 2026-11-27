@@ -4,7 +4,7 @@ Foxdown 用 Electron 启动 Node 后端，默认在 `127.0.0.1:16801` 提供界�
 
 ## 本地运行
 
-开发环境需要 Node.js 22.12 或更新版本；安装版使用内置运行环境。
+开发与 CI 使用 Node.js 24 LTS，开发环境最低支持 Node.js 22.12。桌面安装版使用 Electron 内置的 Node.js。
 
 ```sh
 npm ci

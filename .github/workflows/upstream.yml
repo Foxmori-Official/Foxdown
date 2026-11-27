@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version-file: .node-version
       - name: Compare upstream releases and commits
         env:
           GH_TOKEN: ${{ github.token }}
@@ -24,7 +24,7 @@ jobs:
           node tools/upstream-report.mjs upstream-report.md || status=$?
           if test -f upstream-report.md; then cat upstream-report.md >> "$GITHUB_STEP_SUMMARY"; fi
           exit "$status"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: always()
         with:
           name: upstream-report

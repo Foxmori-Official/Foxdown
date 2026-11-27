@@ -1,5 +1,9 @@
 # Foxdown 更新与维护
 
+## GitHub Pages
+
+官网和隐私政策由 `docs/` 构建。启用仓库内的 `pages.yml` 时，在 GitHub 仓库的 Settings → Pages 将 Source 切换为 GitHub Actions，再运行一次「GitHub Pages」工作流。此后推送到 `main` 的文档变更会触发部署。[GitHub Pages 发布源说明](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
+
 ## 查看参考项目的更新
 
 [Upstream changes](https://github.com/Foxmori-Official/Foxdown/actions/workflows/upstream.yml) 每周一北京时间 10:23 提交运行请求，也可从 Actions 手动运行。打开该次运行的 Summary，或下载 `upstream-report`。报告为每个项目列出近期发布、变更摘要、默认分支提交和完整比较链接。发布不频繁的项目也会通过提交比较显示变化。

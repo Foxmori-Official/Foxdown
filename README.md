@@ -59,7 +59,7 @@
 
 ## 从源码构建
 
-使用 Node.js 22.12 或更新版本和 npm，在 macOS 或 Windows 上运行：
+在 macOS 或 Windows 上推荐使用 Node.js 24 LTS 和 npm，最低支持 Node.js 22.12。
 
 ```sh
 git clone https://github.com/Foxmori-Official/Foxdown.git

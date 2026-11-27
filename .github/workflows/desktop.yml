@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version-file: .node-version
       - id: version
         env:
           RELEASE_INPUT: ${{ inputs.release_tag }}
@@ -57,7 +57,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version-file: .node-version
           architecture: ${{ matrix.node_arch }}
           cache: npm
           cache-dependency-path: |
@@ -107,7 +107,7 @@ jobs:
           else
             echo '已从安装包启动桌面应用，并执行浏览器扩展真实下载接管与失败回退测试。' >> "$GITHUB_STEP_SUMMARY"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: Foxdown-${{ matrix.target }}-${{ matrix.arch }}
           path: dist-electron/Foxdown-*.${{ matrix.suffix }}
@@ -148,14 +148,14 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version-file: .node-version
           cache: npm
       - run: npm ci
       - run: npm --prefix server ci
       - run: npm --prefix web ci
       - run: npm test
       - run: npm run pack:extension
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: Foxdown-extension
           path: Foxdown-extension.zip
@@ -169,7 +169,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          node-version: '22'
+          node-version-file: .node-version
       - name: 从干净源码构建容器
         run: docker build -t foxdown:ci .
       - name: 验证非 root 服务和内置资源
@@ -213,7 +213,10 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+      - uses: actions/download-artifact@v7
         with:
           pattern: Foxdown-*
           merge-multiple: true
