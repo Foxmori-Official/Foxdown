@@ -232,7 +232,7 @@ function defaultServer(servers) {
 // ============================================================
 // 任务发送
 // ============================================================
-async function postTask(server, url, { referer, headers, extraOptions, reuseActive, stream } = {}) {
+async function postTask(server, url, { referer, headers, extraOptions, reuseActive, stream, signal } = {}) {
   await failureReady;
   pendingSends++;
   void paintBadge();
@@ -246,7 +246,7 @@ async function postTask(server, url, { referer, headers, extraOptions, reuseActi
     if (reuseActive) body.reuseActive = true;
     if (stream) body.stream = {};
     const res = await fetch(server.url.replace(/\/+$/, '') + '/api/v1/tasks', {
-      method: 'POST', headers: h, body: JSON.stringify(body), signal: AbortSignal.timeout(15000),
+      method: 'POST', headers: h, body: JSON.stringify(body), signal: signal || AbortSignal.timeout(15000),
     });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const result = await res.json();
@@ -281,7 +281,7 @@ async function resolvePageTitle(referer) {
   } catch { return ''; }
 }
 
-async function sendToFoxdown(url, { referer, filename, headersOverride, extraOptions, pageTitle, reuseActive, stream, defaultName } = {}) {
+async function sendToFoxdown(url, { referer, filename, headersOverride, extraOptions, pageTitle, reuseActive, stream, defaultName, signal } = {}) {
   const c = await cfg();
   const servers = resolveServers(c);
   // 路由匹配目标：下载 URL + 文件名（Aria2-Explorer 同款拼接）
@@ -295,7 +295,7 @@ async function sendToFoxdown(url, { referer, filename, headersOverride, extraOpt
     if (out) opts.out = out;
   }
   if (!opts.out && defaultName) opts.out = defaultName;
-  const result = await postTask(srv, url, { referer, headers, extraOptions: opts, reuseActive, stream });
+  const result = await postTask(srv, url, { referer, headers, extraOptions: opts, reuseActive, stream, signal });
   if (!result.reused) notify(i18n('sentToFoxdown'), filename || opts.out || url);
   return result;
 }
@@ -340,7 +340,8 @@ async function releasePendingEntry(token, entry) {
       try {
         if (chrome.downloads.search) {
           const [item] = await chrome.downloads.search({ id: entry.itemId });
-          finished = !item || item.state === 'complete' || (item.state === 'interrupted' && !item.canResume);
+          finished = !item || item.state === 'complete' || (item.state === 'interrupted' && !item.canResume) ||
+            (item.state === 'in_progress' && !item.paused);
         }
       } catch {}
       if (!finished) {
@@ -468,6 +469,15 @@ async function confirmPendingDownloadNow(token, { filename, split, serverIndex }
     const title = await resolvePageTitle(entry.referer);
     const rendered = renderFileNameTemplate(c.fileNameTemplate, { url: entry.url, title });
     if (rendered) extraOptions.out = rendered;
+  }
+  if (entry.itemId != null) {
+    const [item] = await chrome.downloads.search({ id: entry.itemId });
+    // A paused download can still finish if Chrome has already received all its bytes.
+    if (item?.state !== 'in_progress' || !item.paused ||
+        (item.totalBytes >= 0 && item.bytesReceived >= item.totalBytes)) {
+      await releasePendingEntry(token, entry);
+      return { error: i18n('confirmBrowserHandlingDownload') };
+    }
   }
   await postTask(srv, entry.url, { referer: entry.referer, headers: entry.headers, extraOptions });
   await removePendingConfirm(token);
@@ -923,49 +933,45 @@ chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
 });
 
 // ============================================================
-// 下载接管（Gopeed 流程：不返回 true → 不欠 suggest；
-// 接管时 pause → 发送 → 成功 cancel+erase / 失败 resume 回退）
+// 下载接管：在确认文件名之前完成自动转交，避免小文件提前落盘。
 // ============================================================
 let altBypassUntil = 0; // Alt 旁路时间窗
+const BROWSER_HANDOFF_TIMEOUT = 10000; // Chromium gives filename listeners 15 seconds.
 
-chrome.downloads.onDeterminingFilename.addListener((item) => {
-  (async () => {
-    const c = await cfg();
-    if (!c.enabled) return;
-    if (Date.now() < altBypassUntil) { altBypassUntil = 0; return; } // Alt 点击旁路（消费一次）
-    let pageHost = '';
-    if (item.referrer) pageHost = hostOf(item.referrer);
-    if (!shouldCapture(c, item, pageHost)) return;
+async function captureBrowserDownload(item, signal) {
+  const c = await cfg();
+  if (!c.enabled || signal.aborted) return;
+  if (Date.now() < altBypassUntil) { altBypassUntil = 0; return; } // Alt 点击旁路（消费一次）
+  if (!shouldCapture(c, item, hostOf(item.referrer))) return;
 
+  try { await chrome.downloads.pause(item.id); } catch { return; }
+  let token;
+  try {
+    const [browserDownload] = await chrome.downloads.search({ id: item.id });
+    if (browserDownload?.state !== 'in_progress' || !browserDownload.paused) return;
+    signal.throwIfAborted();
     const url = item.finalUrl || item.url;
-    try { await chrome.downloads.pause(item.id); } catch {}
-    // 下载前确认（Aria2-Explorer askBeforeDownload 流程）：pause 后挂起，
-    // 弹确认窗口由用户决定发送/取消，此处不直接发送
     if (c.askBeforeDownload) {
-      let token = null;
-      try {
-        const headers = await buildHeaders(url, item.referrer);
-        token = await addPendingConfirm({
-          url, referer: item.referrer || '', filename: item.filename || '', headers, itemId: item.id
-        });
-        await openConfirmation(token);
-      } catch (e) {
-        if (token) await removePendingConfirm(token);
-        try { await chrome.downloads.resume(item.id); } catch {}
-        notify(i18n('sendFailed'), String(e.message || e));
-      }
+      const headers = await buildHeaders(url, item.referrer);
+      token = await addPendingConfirm({
+        url, referer: item.referrer || '', filename: item.filename || '', headers, itemId: item.id
+      });
+      await openConfirmation(token);
       return;
     }
-    try {
-      await sendToFoxdown(url, { referer: item.referrer, filename: item.filename, reuseActive: true });
-      await finishBrowserHandoff(item.id);
-    } catch (e) {
-      // 回退：恢复浏览器下载
-      try { await chrome.downloads.resume(item.id); } catch {}
-      notify(i18n('sendFailed'), String(e.message || e));
-    }
-  })();
-  // 注意：不返回 true —— 不接管时 Chrome 立即按默认文件名继续，不会挂起
+    await sendToFoxdown(url, { referer: item.referrer, filename: item.filename, reuseActive: true, signal });
+    await finishBrowserHandoff(item.id);
+  } catch (error) {
+    if (token) await cancelPendingDownload(token);
+    else await chrome.downloads.resume(item.id).catch(() => {});
+    notify(i18n('sendFailed'), String(error.message || error));
+  }
+}
+
+chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+  const signal = AbortSignal.timeout(BROWSER_HANDOFF_TIMEOUT);
+  void captureBrowserDownload(item, signal).finally(() => suggest()).catch(() => {});
+  return true;
 });
 
 // ============================================================

@@ -32,6 +32,7 @@ const chrome = {
   downloads: {
     onDeterminingFilename: { addListener: (fn) => { listeners.onDeterminingFilename = fn; } },
     pause: async (id) => { calls.downloadsPause.push(id); },
+    search: async ({ id }) => [{ id, state: 'in_progress', paused: true, bytesReceived: 1, totalBytes: 1024 }],
     cancel: async (id) => { calls.downloadsCancel.push(id); },
     resume: async (id) => { calls.downloadsResume.push(id); },
     erase: (q) => { calls.downloadsErase.push(q); },
@@ -323,7 +324,7 @@ assert(rc2.matchedIndex === 0, '未命中时预选默认服务器（pattern *）
 console.log('== 下载前确认：接管流程挂起 + 确认/取消 ==');
 await chrome.storage.local.set({ askBeforeDownload: true, enabled: true, servers });
 const fetchBefore = calls.fetch.length;
-listeners.onDeterminingFilename(item({ id: 555, url: 'https://a.com/big.zip', finalUrl: 'https://a.com/big.zip', filename: 'big.zip', referrer: 'https://a.com/page' }));
+listeners.onDeterminingFilename(item({ id: 555, url: 'https://a.com/big.zip', finalUrl: 'https://a.com/big.zip', filename: 'big.zip', referrer: 'https://a.com/page' }), () => {});
 assert(await until(() => calls.windowsCreate.length === 1), '开启 askBeforeDownload 后弹确认窗口（windows.create）');
 const winProps = calls.windowsCreate[0] || {};
 assert(winProps.type === 'popup' && winProps.width === 360, '确认窗口为 360px 弹窗');

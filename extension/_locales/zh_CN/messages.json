@@ -179,6 +179,9 @@
   "confirmMissing": {
     "message": "任务不存在或已过期"
   },
+  "confirmBrowserHandlingDownload": {
+    "message": "此下载已交回浏览器处理。"
+  },
   "captureLabel": {
     "message": "接管浏览器下载"
   },

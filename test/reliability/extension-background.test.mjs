@@ -60,21 +60,73 @@ test('confirm and immediate window close are serialized: successful handoff neve
   assert.deepEqual(b.calls.resume, []);
 });
 
-test('accepted browser handoff retries a transient history error without resuming or resubmitting', async () => {
+test('browser filename stays pending until a successful handoff cancels the original', async () => {
   const b = backgroundFixture();
   b.local.askBeforeDownload = false;
+  const response = deferred();
+  b.controls.post = () => response.promise;
   const erase = b.chrome.downloads.erase;
   let attempts = 0;
   b.chrome.downloads.erase = async query => {
     if (++attempts === 1) throw new Error('Download history busy');
     return erase(query);
   };
-  b.listeners.download({ id: 7, url: 'https://example.invalid/file.zip', totalBytes: 1024 });
-  await waitFor(() => b.calls.erase.length === 1);
+  const suggestions = [];
+  assert.equal(b.listeners.download({ id: 7, url: 'https://example.invalid/file.zip', totalBytes: 1024 }, () => {
+    suggestions.push([...b.calls.cancel]);
+  }), true);
+  await waitFor(() => b.calls.fetch.length === 1);
+  assert.deepEqual(suggestions, []);
+  response.resolve({ ok: true, json: async () => ({ id: 'fake-task' }) });
+  await waitFor(() => suggestions.length === 1);
   assert.equal(attempts, 2);
   assert.deepEqual(b.calls.erase, [7]);
+  assert.equal(suggestions[0].at(-1), 7);
   assert.deepEqual(b.calls.resume, []);
   assert.equal(b.calls.fetch.length, 1);
+});
+
+test('an already completed download stays in Chrome when it cannot be paused', async () => {
+  const b = backgroundFixture();
+  b.local.askBeforeDownload = false;
+  b.chrome.downloads.pause = async () => { throw new Error('Download not in progress'); };
+  let released = false;
+  b.listeners.download({ id: 7, url: 'https://example.invalid/tiny.txt', totalBytes: 2949 }, () => { released = true; });
+  await waitFor(() => released);
+  assert.deepEqual(b.calls.fetch, []);
+  assert.deepEqual(b.calls.cancel, []);
+  assert.deepEqual(b.calls.erase, []);
+});
+
+test('automatic handoff timeout resumes the original and releases the filename', async () => {
+  const b = backgroundFixture();
+  b.local.askBeforeDownload = false;
+  b.controls.post = (_url, { signal }) => new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
+  const suggestions = [];
+  b.listeners.download({ id: 7, url: 'https://example.invalid/tiny.txt', totalBytes: 2949 }, () => {
+    suggestions.push([...b.calls.resume]);
+  });
+  await waitFor(() => b.calls.fetch.length === 1);
+  const deadline = b.controls.timeouts.find(timeout => timeout.controller.signal === b.calls.fetch[0][1].signal);
+  assert.ok(deadline.milliseconds < 15000, 'Finish the handoff before Chrome releases the filename');
+  deadline.controller.abort(new Error('test-only handoff timeout'));
+  await waitFor(() => suggestions.length === 1);
+  assert.deepEqual(suggestions, [[7]]);
+  assert.deepEqual(b.calls.cancel, []);
+});
+
+test('confirmation leaves a fully received download in the browser', async () => {
+  const b = backgroundFixture();
+  const token = await b.addPendingConfirm(entry());
+  b.chrome.downloads.search = async ({ id }) => [{
+    id, state: 'in_progress', paused: true, bytesReceived: 2949, totalBytes: 2949,
+  }];
+  assert.equal((await b.confirmPendingDownload(token)).error, 'confirmBrowserHandlingDownload');
+  assert.deepEqual(b.calls.fetch, []);
+  assert.deepEqual(b.calls.resume, [7]);
+  assert.equal(b.pendingConfirms.has(token), false);
 });
 
 test('failed handoff then close recovers original download; concurrent confirm submits only once', async () => {
@@ -170,7 +222,7 @@ test('event socket authenticates and stays connected for badges when notificatio
 
 test('confirmation window closed immediately during creation cannot orphan paused browser download', async () => {
   const b = backgroundFixture({ missingWindows: [100] });
-  b.listeners.download({ id: 42, url: 'https://example.invalid/file.zip', filename: 'file.zip', fileSize: 1024 });
+  b.listeners.download({ id: 42, url: 'https://example.invalid/file.zip', filename: 'file.zip', fileSize: 1024 }, () => {});
   await waitFor(() => b.calls.resume.includes(42));
   assert.equal(b.calls.windows.length, 1);
   assert.equal(b.pendingConfirms.size, 0);

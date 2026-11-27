@@ -239,13 +239,14 @@ try {
   console.log(`Electron ${packaged ? 'packaged app' : 'host development runtime'} passed: persistent sidebar settings, category memory, pending autosave and login controls.`);
 
   await fs.mkdir(path.join(temp, 'browser/Default'), { recursive: true });
-  await fs.writeFile(path.join(temp, 'browser/Default/Preferences'), JSON.stringify({ download: { default_directory: path.join(temp, 'browser-downloads'), prompt_for_download: false } }));
+  const browserDownloads = path.join(temp, 'browser-downloads');
+  await fs.writeFile(path.join(temp, 'browser/Default/Preferences'), JSON.stringify({ download: { default_directory: browserDownloads, prompt_for_download: false } }));
   browser = await playwright.chromium.launchPersistentContext(path.join(temp, 'browser'), {
     executablePath: chrome,
     headless: true,
     locale: 'en-US',
     viewport: { width: 1120, height: 820 },
-    downloadsPath: path.join(temp, 'browser-downloads'),
+    downloadsPath: browserDownloads,
     acceptDownloads: true,
     args: ['--disable-extensions-except=' + path.join(root, 'extension'), '--load-extension=' + path.join(root, 'extension')],
     ignoreDefaultArgs: ['--disable-extensions'],
@@ -370,6 +371,7 @@ try {
     '-t', '1', '-c:v', 'libvpx', mediaPath], { stdio: 'pipe', timeout: 20000 });
   const mediaBytes = await fs.readFile(mediaPath);
   const previewRequests = [];
+  const tinyFile = Buffer.alloc(2949, 0x61);
   const slowFile = Buffer.alloc(32 * 1024 * 1024, 0x66);
   let mediaOrigin;
   mediaFixture = http.createServer((request, response) => {
@@ -378,7 +380,8 @@ try {
       response.setHeader('Content-Type', 'text/html');
       response.end(`<!doctype html><title>Media fixture</title>
         <a href="/archive.zip">Archive</a><a href="/navigation.html">Navigation</a>
-        <a href="/slow.bin" download>Slow download</a><img src="/favicon.png">
+        <a href="/slow.bin" download>Slow download</a>
+        <a href="/tiny.txt" download>Small download</a><img src="/favicon.png">
         <script>
           window.__INITIAL_STATE__ = {video: '${mediaOrigin}/hidden.mp4'};
           fetch('/preview.webm');
@@ -394,6 +397,12 @@ try {
     } else if (pathname === '/video.webm') {
       response.writeHead(200, { 'Content-Type': 'video/webm', 'Content-Length': mediaBytes.length });
       response.end(mediaBytes);
+    } else if (pathname === '/tiny.txt') {
+      response.writeHead(200, {
+        'Content-Type': 'text/plain', 'Content-Disposition': 'attachment; filename="tiny.txt"',
+        'Content-Length': tinyFile.length,
+      });
+      response.end(tinyFile);
     } else if (pathname === '/slow.bin') {
       const range = request.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
       let offset = range ? Number(range[1]) : 0;
@@ -507,6 +516,34 @@ try {
   console.log('Review regression checks passed in Chromium: protected preview Referer, rule cleanup, direct deep-search results and confirmed batch download.');
 
   await worker.evaluate(() => writeSettings({ enabled: true, notifyComplete: false }));
+  // Give Chrome enough time to finish the response during the settings read.
+  await worker.evaluate(() => {
+    const read = cfg;
+    cfg = async () => {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      return read();
+    };
+    globalThis.restoreDownloadSettings = () => { cfg = read; };
+  });
+  try {
+    await watch.getByRole('link', { name: 'Small download', exact: true }).click({ noWaitAfter: true });
+    for (let attempt = 0; ; attempt++) {
+      const contents = await fs.readFile(path.join(downloads, 'tiny.txt')).catch(() => null);
+      if (contents?.equals(tinyFile)) break;
+      assert.ok(attempt < 60, 'Foxdown must receive the small download');
+      await delay(100);
+    }
+    await guide.waitForFunction(async url => (await chrome.downloads.search({ url })).length === 0,
+      mediaOrigin + '/tiny.txt', { timeout: 5000 });
+    const files = await fs.readdir(browserDownloads).catch(error => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    assert.deepEqual(files.filter(name => name.startsWith('tiny')), [], 'Chrome must not save a second copy of the small download');
+    console.log('A 2,949-byte attachment is saved once by Foxdown, even with a delayed settings read.');
+  } finally {
+    await worker.evaluate(() => restoreDownloadSettings());
+  }
   await watch.getByRole('link', { name: 'Slow download', exact: true }).click({ noWaitAfter: true });
   await worker.evaluate(async tabId => {
     for (let attempt = 0; attempt < 100; attempt++) {
@@ -554,15 +591,17 @@ try {
   const closedPort = await freePort();
   await worker.evaluate(serverUrl => chrome.storage.local.set({ enabled: true, serverUrl }), 'http://127.0.0.1:' + closedPort);
   const priorIds = await worker.evaluate(async () => (await chrome.downloads.search({})).map(item => item.id));
-  await demo.locator('a[href="/api/v1/demo-file"]').click({ noWaitAfter: true });
+  await watch.getByRole('link', { name: 'Small download', exact: true }).click({ noWaitAfter: true });
   let fallback;
   for (let attempt = 0; attempt < 50; attempt++) {
     const downloads = await worker.evaluate(() => chrome.downloads.search({}));
-    fallback = downloads.find(item => !priorIds.includes(item.id) && item.state === 'complete');
+    fallback = downloads.find(item => !priorIds.includes(item.id) && item.url === mediaOrigin + '/tiny.txt' && item.state === 'complete');
     if (fallback) break;
     await delay(200);
   }
-  assert.equal(fallback?.bytesReceived, 128 * 1024, 'Browser download must resume when Foxdown is unreachable');
+  assert.equal(fallback?.bytesReceived, tinyFile.length, 'Browser download must resume when Foxdown is unreachable');
+  assert.deepEqual(await fs.readFile(fallback.filename), tinyFile);
+  assert.deepEqual((await fs.readdir(downloads)).filter(name => name.startsWith('tiny')), ['tiny.txt']);
   const tokenless = await fetch(origin + '/api/v1/settings', {
     method: 'PUT', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
     body: JSON.stringify({ apiToken: '' }),

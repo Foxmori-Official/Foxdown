@@ -179,6 +179,9 @@
   "confirmMissing": {
     "message": "Task not found or expired"
   },
+  "confirmBrowserHandlingDownload": {
+    "message": "This download has been left with the browser."
+  },
   "captureLabel": {
     "message": "Capture browser downloads"
   },

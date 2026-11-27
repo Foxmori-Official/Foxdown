@@ -23,7 +23,9 @@ export function backgroundFixture({ persisted = {}, missingWindows = [] } = {}) 
       onChanged: event('storageChanged'),
     },
     downloads: {
-      onDeterminingFilename: event('download'), pause: async () => {},
+      onDeterminingFilename: { addListener: listener => { listeners.download = listener; } },
+      pause: async () => {},
+      search: async ({ id }) => [{ id, state: 'in_progress', paused: true, bytesReceived: 1, totalBytes: 1024 }],
       resume: async id => { calls.resume.push(id); },
       cancel: async id => { calls.cancel.push(id); },
       erase: async q => { calls.erase.push(q.id); },
