@@ -35,6 +35,11 @@
     "focus": "Media discovery, filtering and preview"
   },
   {
+    "repo": "yt-dlp/yt-dlp",
+    "baseline": "6f73a8d1664a58cdef8c25f01ffb5ab9cf730408",
+    "focus": "Video extractors, supported sites and bundled executables"
+  },
+  {
     "repo": "eugeneware/ffmpeg-static",
     "baseline": "5d17f62ee62b4d11a5c9416ecba44c20464b7a1f",
     "focus": "FFmpeg and FFprobe versions and platform availability"

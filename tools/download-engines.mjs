@@ -8,12 +8,27 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 
-const motrix = 'https://raw.githubusercontent.com/agalwood/Motrix/a0a1fe90f7e9f6d305ed2b512f62c8d36c2fb95a/extra';
-const aria2Hashes = {
-  'darwin-arm64': '1527c4d071c16c1266880e93750e385cdd4e9d2a950d7f56cb5a21125e3bd311',
-  'darwin-x64': 'be98b2260162b4b75c6a271a496c3fc96080e37561719381d9d883fbf7d25455',
-  'win32-x64': '098a065ab71f639bf7048e790c870756fd6e83de9cc678915bbd07077d473fa2',
+const aria2Version = '1.37.0-motrix.27';
+const aria2Release = `https://github.com/motrixapp/aria2/releases/download/v${aria2Version}`;
+const aria2Source = 'https://raw.githubusercontent.com/motrixapp/aria2/d11487f133ea41c626f492f0b857895f7ae9a3ff';
+const aria2Assets = {
+  'darwin-arm64': {
+    archive: '496399eb8c66b9d0d6488099b19350d6d2af637991c3d461bd9252ef93449415',
+    binary: '4eed55bd4fea9429df9e8ac6e6f1b60d7fbc27904c913a48eb6d3a935d81c82c',
+  },
+  'darwin-x64': {
+    archive: 'a965841c0d406b75c5ca78a6dd28774b72f878fdba6cdf61d687ccd1040456d6',
+    binary: '0eaaf4bb207a3564888777de41f8638b54d1817d4af9a79b843cabcb5295ed04',
+  },
+  'win32-x64': {
+    archive: '0c4085e8e23ca38534f927f9e4747d84e671a4a458df1dac0fdc6349e2b09540',
+    binary: 'e0626a8b0b7cb6668f60bd02c2747fa4b7dfe8ac4d369880a3cc51855fa4e115',
+  },
 };
+// Use the system ZIP-capable tar on Windows even if Git's GNU tar is on PATH.
+const systemTar = process.platform === 'win32'
+  ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
+  : 'tar';
 const macMediaIntegrity = {
   arm64: 'SSFe4diu+OZjdzF4M+J3Ip1vjR53gVUdawpHnZ5N1+5Sab+VfeJ8rxnEOUe7JfGuv1oSkBhyxY3gDEOQ5010Xg==',
   x64: 'rV0gxgpjkTKABk2h6UI9KmeU6uoXcGZ1GZwNd8zlk7vM9yLEgksMzt2/hE4QRTLty3ydUVDGyjd5TM6oTumw4w==',
@@ -23,28 +38,28 @@ const winHashes = {
   ffmpeg: '8883a3dffbd0a16cf4ef95206ea05283f78908dbfb118f73c83f4951dcc06d77',
   ffprobe: 'f309e6223ad89d2fe54bccd420a7709b66fd27540674e92309578ed491a43c8d',
 };
-const ytDlpVersion = '2026.10.26';
+const ytDlpVersion = '2026.11.23';
 const ytDlpRelease = `https://github.com/yt-dlp/yt-dlp/releases/download/${ytDlpVersion}`;
 const ytDlpSource = `https://raw.githubusercontent.com/yt-dlp/yt-dlp/${ytDlpVersion}`;
 const ytDlpAssets = {
   darwin: {
     name: 'yt-dlp_macos.zip',
     launcher: 'yt-dlp_macos',
-    hash: '20d98fa608998eff87d1d35a6e9fb65e4b874639a6cc89addc19da3becde3ef1',
+    hash: '43fc87fc581f64b48c366ce20b9cacb9c2949cc1ac4b9eca56fe25ac52dbb63b',
   },
   'win32-x64': {
     name: 'yt-dlp_win.zip',
     launcher: 'yt-dlp.exe',
-    hash: 'fd51b212cf8380c7a52ee08c0d6be7f3c59b2f2c832eaf7b45acfae6eab57419',
+    hash: '824860984b96ca01de09f98f7bfd74ed7bbdce72a3340b51af8b9dc5ee037a5f',
   },
   'win32-arm64': {
     name: 'yt-dlp_win_arm64.zip',
     launcher: 'yt-dlp_arm64.exe',
-    hash: '5eaa4c61f3c09189f3a551bf1855c13aad61fb865cc33f06012a6c2dbe287a45',
+    hash: '289733d1c9be7b7be49f6eda99b1568a4a3bea3e56b047d2b9c57b8dc5eb66a4',
   },
   linux: {
     name: 'yt-dlp',
-    hash: 'e51e69e89489f199530f13d32a4342da3ddb2cf34842f364603a066db05afbf3',
+    hash: 'e8665ed64d6b9172773e812f891fb707a0cb1ee8d9ef4fc1acb00cabee4c5256',
   },
 };
 
@@ -75,6 +90,28 @@ async function verifiedBinary(file, url, sha256, compressed = false) {
   const bytes = await download(url);
   if (digest(bytes) !== sha256) throw new Error(`SHA-256 mismatch for ${url}`);
   await writeFile(file, compressed ? gunzipSync(bytes) : bytes, { mode: 0o755 });
+}
+
+async function prepareAria2(binDir, target) {
+  const asset = aria2Assets[target];
+  const windows = process.platform === 'win32';
+  const name = windows ? 'aria2c.exe' : 'aria2c';
+  const executable = path.join(binDir, name);
+  const existing = await readFile(executable).catch(() => null);
+  if (existing && digest(existing) === asset.binary) return;
+
+  const archive = `aria2c-${aria2Version}-${target}.${windows ? 'zip' : 'tar.gz'}`;
+  const temp = await mkdtemp(path.join(binDir, '.aria2-'));
+  try {
+    await verifiedBinary(path.join(temp, archive), `${aria2Release}/${archive}`, asset.archive);
+    const bytes = execFileSync(systemTar, ['-xOf', archive, name], { cwd: temp, maxBuffer: 20 * 1024 * 1024 });
+    if (digest(bytes) !== asset.binary) throw new Error(`aria2 executable SHA-256 mismatch in ${archive}`);
+    const staged = path.join(temp, name);
+    await writeFile(staged, bytes, { mode: 0o755 });
+    await rename(staged, executable);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
 }
 
 async function restoreMacPythonLinks(bundle) {
@@ -114,11 +151,7 @@ async function prepareYtDlp(binDir, arch) {
     if (asset.launcher) {
       // The expanded PyInstaller distribution retains its Python libraries
       // beside the executable, avoiding an extraction on each launch.
-      // Use the system ZIP-capable tar on Windows even if Git's GNU tar is on PATH.
-      const tar = platform === 'win32'
-        ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
-        : 'tar';
-      execFileSync(tar, ['-xf', asset.name, '-C', 'bundle'], { cwd: temporary, stdio: 'pipe' });
+      execFileSync(systemTar, ['-xf', asset.name, '-C', 'bundle'], { cwd: temporary, stdio: 'pipe' });
       const launcher = path.join(bundle, asset.launcher);
       if (launcher !== executable) await rename(launcher, executable);
       await access(path.join(bundle, '_internal', 'THIRD_PARTY_LICENSES.txt'));
@@ -166,12 +199,11 @@ async function prepare(binDir, arch) {
   }
   const engineArch = platform === 'win32' && arch === 'arm64' ? 'x64' : arch;
   const target = `${platform}-${engineArch}`;
-  const aria2Hash = aria2Hashes[target];
-  if (!aria2Hash) throw new Error(`Engine preparation does not support ${platform}/${arch}`);
+  if (!aria2Assets[target]) throw new Error(`Engine preparation does not support ${platform}/${arch}`);
   await mkdir(binDir, { recursive: true });
   const suffix = platform === 'win32' ? '.exe' : '';
   console.log(`Preparing bundled engines for ${platform}/${arch}`);
-  await verifiedBinary(path.join(binDir, 'aria2c' + suffix), `${motrix}/${platform}/${engineArch}/engine/aria2c${suffix}`, aria2Hash);
+  await prepareAria2(binDir, target);
 
   if (platform === 'darwin') {
     const version = '9.0.1-1';
@@ -202,19 +234,38 @@ async function prepare(binDir, arch) {
   const licenses = path.join(binDir, 'licenses');
   await mkdir(licenses, { recursive: true });
   const notices = [
-    ['aria2-COPYING.txt', 'https://raw.githubusercontent.com/aria2/aria2/release-1.36.0/COPYING'],
+    ['aria2-COPYING.txt', `${aria2Source}/COPYING`],
+    ['aria2-LICENSE.OpenSSL.txt', `${aria2Source}/LICENSE.OpenSSL`],
+    ['aria2-openssl-3.5.8-LICENSE.txt', 'https://raw.githubusercontent.com/openssl/openssl/openssl-3.5.8/LICENSE.txt'],
+    ['aria2-zlib-1.3.2-LICENSE.txt', 'https://raw.githubusercontent.com/madler/zlib/v1.3.2/LICENSE'],
+    ['aria2-expat-2.8.3-COPYING.txt', 'https://raw.githubusercontent.com/libexpat/libexpat/R_2_8_3/expat/COPYING'],
+    ['aria2-c-ares-1.34.8-LICENSE.txt', 'https://raw.githubusercontent.com/c-ares/c-ares/v1.34.8/LICENSE.md'],
+    ['aria2-libssh2-1.11.1-COPYING.txt', 'https://raw.githubusercontent.com/libssh2/libssh2/libssh2-1.11.1/COPYING'],
   ];
   if (platform === 'win32') {
     for (const name of ['LICENSE', 'README']) {
       const bytes = await download(`${winMedia}/win32-x64.${name}.gz`);
       await writeFile(path.join(licenses, 'ffmpeg-' + name + '.txt'), gunzipSync(bytes));
     }
+    // The MinGW aria2 build also links GMP. Copy its notices from the same source archive used upstream.
+    const temporary = await mkdtemp(path.join(binDir, '.aria2-licenses-'));
+    try {
+      const archive = 'gmp-6.3.0.tar.xz';
+      await verifiedBinary(path.join(temporary, archive), `https://ftp.gnu.org/gnu/gmp/${archive}`,
+        'a3c2b80201b89e68616f4ad30bc66aee4927c3ce50e33929ca819d5c43538898');
+      for (const name of ['COPYING', 'COPYING.LESSERv3', 'COPYINGv3', 'COPYINGv2']) {
+        const notice = execFileSync(systemTar, ['-xOf', archive, `gmp-6.3.0/${name}`], { cwd: temporary });
+        await writeFile(path.join(licenses, `aria2-gmp-6.3.0-${name}.txt`), notice);
+      }
+    } finally {
+      await rm(temporary, { recursive: true, force: true });
+    }
   }
-  for (const [name, url] of notices) await writeFile(path.join(licenses, name), await download(url));
+  await Promise.all(notices.map(async ([name, url]) => writeFile(path.join(licenses, name), await download(url))));
   await cp(new URL('../docs/third-party.md', import.meta.url), path.join(licenses, 'THIRD-PARTY.md'));
   await prepareYtDlp(binDir, arch);
   await writeFile(path.join(binDir, 'target.json'), JSON.stringify({
-    platform, arch, engineArch, aria2Source: motrix, macFFmpeg: platform === 'darwin' ? '9.0.1-1 LGPL' : null,
+    platform, arch, engineArch, aria2Source, aria2Version, macFFmpeg: platform === 'darwin' ? '9.0.1-1 LGPL' : null,
     winFFmpeg: platform === 'win32' ? 'ffmpeg-static b6.1.1' : null, ytDlp: ytDlpVersion,
   }, null, 2) + '\n');
 }

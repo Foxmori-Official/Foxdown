@@ -340,8 +340,13 @@ try {
   await options.locator('#locale').selectOption('en');
   await extensionUpdate.filter({ hasText: `Version v${nextVersion} is available.` }).waitFor();
   assert.equal(await options.locator('#serverUrl').inputValue(), origin);
+  const aria2 = path.join(packageBin, process.platform === 'win32' ? 'aria2c.exe' : 'aria2c');
+  const aria2Version = /^aria2 version (\S+)/m.exec(execFileSync(aria2, ['--version'], {
+    encoding: 'utf8', timeout: 10000,
+  }))?.[1];
+  assert.ok(aria2Version, 'The bundled aria2 executable must report its version');
   await options.locator('#test').click();
-  await options.locator('#status.ok').filter({ hasText: /1\.36\.0/ }).waitFor();
+  await options.locator('#status.ok').filter({ hasText: aria2Version }).waitFor();
   await options.waitForFunction(() => document.getElementById('dashboardConnection').textContent === 'Connected');
   assert.match(await options.locator('#dashboardDownload').innerText(), /^\d+(?:\.\d+)? (?:B|KB|MB|GB)\/s$/);
   const settingsLayout = await options.evaluate(() => {
@@ -381,9 +386,9 @@ try {
       response.end(`<!doctype html><title>Media fixture</title>
         <a href="/archive.zip">Archive</a><a href="/navigation.html">Navigation</a>
         <a href="/slow.bin" download>Slow download</a>
-        <a href="/tiny.txt" download>Small download</a><img src="/favicon.png">
+        <a href="/tiny.txt" download>Small download</a><a href="/torrent-fixture">Torrent download</a><img src="/favicon.png">
         <script>
-          window.__INITIAL_STATE__ = {video: '${mediaOrigin}/hidden.mp4'};
+          window.__INITIAL_STATE__ = {video: './hidden.mp4', hlsManifestUrl: './fixture-manifest?id=1'};
           fetch('/preview.webm');
         </script>`);
     } else if (pathname === '/preview.webm') {
@@ -394,9 +399,20 @@ try {
     } else if (pathname === '/video-page') {
       response.setHeader('Content-Type', 'text/html');
       response.end('<!doctype html><title>Resolver fixture</title><video src="/video.webm"></video>');
+    } else if (pathname === '/media-worker.js') {
+      response.setHeader('Content-Type', 'text/javascript');
+      response.end(`self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
+        self.addEventListener('fetch', event => {
+          if (new URL(event.request.url).pathname === '/worker-manifest') {
+            event.respondWith(new Response('#EXTM3U', { headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } }));
+          }
+        });`);
     } else if (pathname === '/video.webm') {
       response.writeHead(200, { 'Content-Type': 'video/webm', 'Content-Length': mediaBytes.length });
       response.end(mediaBytes);
+    } else if (pathname === '/torrent-fixture') {
+      response.writeHead(200, { 'Content-Type': 'application/x-bittorrent', 'Content-Disposition': 'attachment; filename="fixture.torrent"' });
+      response.end(tinyFile);
     } else if (pathname === '/tiny.txt') {
       response.writeHead(200, {
         'Content-Type': 'text/plain', 'Content-Disposition': 'attachment; filename="tiny.txt"',
@@ -492,9 +508,17 @@ try {
     }
     throw new Error('Preview header rules were not removed after closing the player');
   });
+  await watch.evaluate(async () => {
+    const controlled = new Promise(resolve => navigator.serviceWorker.addEventListener('controllerchange', resolve, { once: true }));
+    await navigator.serviceWorker.register('/media-worker.js');
+    if (!navigator.serviceWorker.controller) await controlled;
+    await (await fetch('/worker-manifest')).text();
+  });
   await popup.evaluate(tabId => chrome.runtime.sendMessage({ type: 'triggerDeepSearch', tabId }), mediaTabId);
   const scanned = await popup.evaluate(tabId => chrome.runtime.sendMessage({ type: 'getSniffedMedia', tabId }), mediaTabId);
   assert.ok(scanned.some(entry => entry.url === mediaOrigin + '/hidden.mp4' && entry.source === 'deepSearch'));
+  assert.ok(scanned.some(entry => entry.url === mediaOrigin + '/fixture-manifest?id=1' && entry.type === 'HLS'));
+  assert.ok(scanned.some(entry => entry.url === mediaOrigin + '/worker-manifest' && entry.type === 'HLS'));
   assert.ok(!scanned.some(entry => entry.url === mediaOrigin + '/forged.mp4'));
   const links = await worker.evaluate(tabId => chrome.tabs.sendMessage(tabId, { type: 'kimi-collect-links' }), mediaTabId);
   assert.ok(links.includes(mediaOrigin + '/archive.zip'));
@@ -516,6 +540,28 @@ try {
   console.log('Review regression checks passed in Chromium: protected preview Referer, rule cleanup, direct deep-search results and confirmed batch download.');
 
   await worker.evaluate(() => writeSettings({ enabled: true, notifyComplete: false }));
+  const btCapture = popup.getByRole('switch', { name: 'Capture BitTorrent downloads' });
+  await popup.waitForFunction(() => document.querySelector('#captureBitTorrent').checked &&
+    !document.querySelector('#captureBitTorrent').disabled);
+  await btCapture.press('Space');
+  await options.waitForFunction(() => !document.querySelector('#captureMagnet').checked);
+  assert.equal(await popup.locator('#capture').isChecked(), true);
+  assert.ok(await watch.evaluate(() => {
+    const link = document.createElement('a');
+    link.href = 'magnet:?xt=urn:btih:0123456789012345678901234567890123456789';
+    let reached = false;
+    link.addEventListener('click', event => { reached = true; event.preventDefault(); });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    return reached;
+  }), 'A disabled BitTorrent switch must allow the normal page click');
+  await watch.getByRole('link', { name: 'Torrent download', exact: true }).click({ noWaitAfter: true });
+  await guide.waitForFunction(async url => (await chrome.downloads.search({ url })).some(item => item.state === 'complete'),
+    mediaOrigin + '/torrent-fixture', { timeout: 5000 });
+  await btCapture.press('Space');
+  await options.waitForFunction(() => document.querySelector('#captureMagnet').checked);
+  console.log('BitTorrent switch updates settings immediately and leaves .torrent files and magnet clicks in Chrome when off.');
   // Give Chrome enough time to finish the response during the settings read.
   await worker.evaluate(() => {
     const read = cfg;
