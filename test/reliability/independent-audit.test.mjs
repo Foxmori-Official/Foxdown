@@ -102,6 +102,27 @@ test('DASH inherits BaseURL at every level and avoids duplicating whole-file Seg
   assert.equal(track.segments[0].url, 'https://fixture.invalid/media/period/video/whole.mp4?x=1&y=2');
 });
 
+test('DASH derives each Period duration and resolves same-resource SegmentList ranges', () => {
+  const result = parseMpd(`<MPD mediaPresentationDuration="PT6S">
+    <Period id="first"><AdaptationSet><Representation id="v">
+      <SegmentTemplate media="first-$Number$.m4s" duration="1"/>
+    </Representation></AdaptationSet></Period>
+    <Period id="second" start="PT2S"><AdaptationSet><Representation id="v">
+      <BaseURL>second.mp4</BaseURL><SegmentList duration="2">
+        <Initialization range="0-9"/><SegmentURL mediaRange="10-19"/><SegmentURL mediaRange="20-29"/>
+      </SegmentList>
+    </Representation></AdaptationSet></Period>
+  </MPD>`, baseUrl);
+  assert.deepEqual(result.periods.map(period => period.duration), [2, 4]);
+  assert.equal(result.periods[0].representations[0].segments.length, 2);
+  const [second] = result.periods[1].representations;
+  assert.equal(second.initUrl, 'https://fixture.invalid/second.mp4');
+  assert.equal(second.initRange, '0-9');
+  assert.deepEqual(second.segments.map(segment => [segment.url, segment.mediaRange, segment.duration]), [
+    [second.initUrl, '10-19', 2], [second.initUrl, '20-29', 2],
+  ]);
+});
+
 test('DASH limits repeat expansion, total tracks, URL amplification, XML depth and padding', () => {
   for (const template of [
     '<SegmentTemplate media="$Number$.m4s"><SegmentTimeline><S d="1" r="1000000000"/></SegmentTimeline></SegmentTemplate>',

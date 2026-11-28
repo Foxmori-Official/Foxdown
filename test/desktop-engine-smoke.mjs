@@ -22,6 +22,10 @@ let servedFile = content;
 const token = 'desktop-smoke-fixture';
 let backend;
 let fixture;
+let liveManifests = 0;
+let holdSecondPeriod = false;
+let heldSegment;
+const mediaRequests = new Map();
 
 async function listen(server) {
   server.listen(0, '127.0.0.1');
@@ -50,6 +54,23 @@ try {
     '-c:v', 'mpeg4', '-g', '10', '-c:a', 'aac', '-f', 'dash', '-seg_duration', '1', 'sample.mpd',
   ], { cwd: temp, stdio: 'pipe', timeout: 20000 });
   const dash = await fs.readFile(path.join(temp, 'sample.mpd'), 'utf8');
+  execFileSync(path.join(mediaBin, 'ffmpeg' + exe), [
+    '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=white:s=128x96:r=10',
+    '-f', 'lavfi', '-i', 'sine=frequency=880:sample_rate=44100', '-t', '2',
+    '-c:v', 'mpeg4', '-g', '10', '-c:a', 'aac', '-f', 'dash', '-seg_duration', '1',
+    '-init_seg_name', 'next-init-$RepresentationID$.m4s',
+    '-media_seg_name', 'next-chunk-$RepresentationID$-$Number$.m4s', 'next.mpd',
+  ], { cwd: temp, stdio: 'pipe', timeout: 20000 });
+  const nextDash = await fs.readFile(path.join(temp, 'next.mpd'), 'utf8');
+  const nextPeriod = nextDash.match(/<Period\b[^>]*>([\s\S]+?)<\/Period>/)[1];
+  const secondPeriod = '<Period id="second" start="PT4S">' + nextPeriod + '</Period>';
+  const fullDash = dash.replace(/mediaPresentationDuration="[^"]+"/, 'mediaPresentationDuration="PT6S"');
+  await fs.writeFile(path.join(temp, 'periods.mpd'), fullDash.replace('</Period>', '</Period>' + secondPeriod));
+  const audioPeriod = secondPeriod.replace(/<AdaptationSet\b[^>]*contentType="video"[\s\S]*?<\/AdaptationSet>/, '');
+  assert.notEqual(audioPeriod, secondPeriod);
+  await fs.writeFile(path.join(temp, 'mixed-periods.mpd'), fullDash.replace('</Period>', '</Period>' + audioPeriod));
+  const liveFirst = dash.replace('type="static"', 'type="dynamic" minimumUpdatePeriod="PT1S"');
+  const liveLast = fullDash.replace(/<Period\b[\s\S]*?<\/Period>/, secondPeriod);
   const audioOnly = dash.replace(/<AdaptationSet\b[^>]*contentType="video"[\s\S]*?<\/AdaptationSet>/, '');
   assert.notEqual(audioOnly, dash, 'The audio-only fixture must remove the video track');
   await fs.writeFile(path.join(temp, 'audio.mpd'), audioOnly);
@@ -95,6 +116,15 @@ try {
   fixture = http.createServer(async (request, response) => {
     const name = new URL(request.url, 'http://localhost').pathname.slice(1);
     try {
+      if (name === 'live-periods.mpd') {
+        response.end(liveManifests++ === 0 ? liveFirst : liveLast);
+        return;
+      }
+      mediaRequests.set(name, (mediaRequests.get(name) || 0) + 1);
+      if (holdSecondPeriod && name.startsWith('next-chunk-')) {
+        heldSegment();
+        return;
+      }
       const file = name === 'file.bin' ? servedFile : await fs.readFile(path.join(temp, path.basename(name)));
       const type = name.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl'
         : name.endsWith('.ts') ? 'video/mp2t' : 'application/octet-stream';
@@ -154,6 +184,37 @@ try {
   const hlsWithAudio = await api('/tasks', { url: fixtureOrigin + '/split.m3u8', stream: { mux: true } });
   const hlsSeparate = await api('/tasks', { url: fixtureOrigin + '/split.m3u8', options: { out: 'split-raw' }, stream: { mux: false } });
   await Promise.all([file, stream, encryptedStream, dashStream, audioStream, hlsWithAudio, hlsSeparate].map(waitComplete));
+  function checkDashPeriods(task) {
+    assert.equal(task.outputFiles.length, 1);
+    const [output] = task.outputFiles;
+    const media = JSON.parse(execFileSync(path.join(mediaBin, 'ffprobe' + exe), [
+      '-v', 'error', '-count_frames', '-show_entries', 'stream=codec_type,nb_read_frames:format=duration',
+      '-of', 'json', output,
+    ], { encoding: 'utf8', stdio: 'pipe' }));
+    assert.equal(Number(media.streams.find(track => track.codec_type === 'video').nb_read_frames), 60);
+    assert.ok(Number(media.streams.find(track => track.codec_type === 'audio').nb_read_frames) > 200);
+    assert.ok(Number(media.format.duration) >= 6 && Number(media.format.duration) < 6.2);
+    const pixel = at => execFileSync(path.join(mediaBin, 'ffmpeg' + exe), [
+      '-v', 'error', '-ss', at, '-i', output, '-vf', 'scale=1:1,format=gray',
+      '-frames:v', '1', '-f', 'rawvideo', '-',
+    ], { stdio: 'pipe', timeout: 10000 })[0];
+    assert.ok(pixel('0.5') < 20 && pixel('4.5') > 235, 'DASH Periods must play in manifest order');
+  }
+  const started = new Promise(resolve => { heldSegment = resolve; });
+  holdSecondPeriod = true;
+  const multiTask = await api('/tasks', { url: fixtureOrigin + '/periods.mpd', stream: { mux: true } });
+  await Promise.race([started, sleep(5000, undefined, { ref: false }).then(() => assert.fail('DASH never requested the second Period'))]);
+  const action = '/tasks/stream/' + multiTask.id + '/action';
+  await api(action, { action: 'pause' });
+  const firstPeriodRequests = [...mediaRequests.entries()].filter(([file]) => /^(?:init|chunk)-stream/.test(file));
+  holdSecondPeriod = false;
+  await api(action, { action: 'resume' });
+  const multiDash = await waitComplete(multiTask);
+  assert.deepEqual([...mediaRequests.entries()].filter(([file]) => /^(?:init|chunk)-stream/.test(file)), firstPeriodRequests);
+  checkDashPeriods(multiDash);
+  const liveDash = await waitComplete(await api('/tasks', { url: fixtureOrigin + '/live-periods.mpd', stream: { mux: true } }));
+  assert.equal(liveManifests, 2);
+  checkDashPeriods(liveDash);
   assert.deepEqual(await fs.readFile(path.join(downloads, 'encrypted.mp4')), await fs.readFile(path.join(downloads, 'sample.mp4')));
   const originalStream = await fs.readFile(path.join(downloads, 'sample.mp4'));
   const duplicateStreams = await Promise.all([1, 2].map(() => api('/tasks', {
@@ -173,6 +234,10 @@ try {
   assert.deepEqual(tracks('split.mp4'), ['audio', 'video']);
   assert.deepEqual(tracks('split-raw.mp4'), ['video']);
   assert.deepEqual(tracks('split-raw.audio.m4a'), ['audio']);
+  const mixedDash = await waitComplete(await api('/tasks', { url: fixtureOrigin + '/mixed-periods.mpd', stream: { mux: true } }));
+  assert.deepEqual(mixedDash.outputFiles.map(output => path.basename(output)), ['mixed-periods.part-1.mkv', 'mixed-periods.part-2.mkv']);
+  assert.deepEqual(tracks('mixed-periods.part-1.mkv'), ['audio', 'video']);
+  assert.deepEqual(tracks('mixed-periods.part-2.mkv'), ['audio']);
   servedFile = replacement;
   const duplicate = await waitComplete(await api('/tasks', fileRequest));
   assert.equal(duplicate.name, 'file.1.bin');
@@ -199,10 +264,10 @@ try {
     await sleep(250);
   }
   const completedIds = new Set([
-    file, stream, encryptedStream, dashStream, audioStream, hlsWithAudio, hlsSeparate,
+    file, stream, encryptedStream, dashStream, audioStream, hlsWithAudio, hlsSeparate, multiDash, liveDash, mixedDash,
     ...duplicateStreams, duplicate, named, withSidecar,
   ].map(task => task.id));
-  assert.equal(completedIds.size, 12);
+  assert.equal(completedIds.size, 15);
   // aria2 can report completion through tellStatus before publishing its stopped list.
   for (let attempt = 0; ; attempt++) {
     const { tasks } = await api('/tasks?status=stopped');
@@ -223,7 +288,7 @@ try {
   const retried = await api(`/tasks/aria2/${failed.id}/action`, { action: 'retry' });
   const retriedTask = await waitComplete({ ...retried, engine: 'aria2' });
   assert.deepEqual(await fs.readFile(path.join(downloads, retriedTask.name)), content);
-  console.log(`Native engine smoke passed (${process.platform}/${process.arch}): HTTP/HLS duplicates, AES-128 HLS, split HLS tracks, DASH video/audio and audio-only mux, clearing completed records with files intact.`);
+  console.log(`Native engine smoke passed (${process.platform}/${process.arch}): HTTP/HLS duplicates, split and encrypted HLS, DASH mux, multi-Period pause/resume and live transitions, clearing completed records with files intact.`);
 } finally {
   if (backend?.connected) {
     backend.send({ type: 'shutdown' }, () => {});

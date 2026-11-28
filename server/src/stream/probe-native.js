@@ -68,15 +68,16 @@ export async function probeStream(url, headers = {}) {
 
   if (sniffed === 'dash') {
     const mpd = parseMpd(text, url);
-    const variants = (mpd.representations.length ? mpd.representations : mpd.audioRepresentations).map((r, i) => ({
+    const period = mpd.periods.find(group => group.representations.length || group.audioRepresentations.length);
+    const audio = period?.audioRepresentations[0];
+    const representations = period?.representations.length ? period.representations : period?.audioRepresentations || [];
+    const variants = representations.map((r, i) => ({
       id: r.id || `v${i}`,
       bandwidth: r.bandwidth,
       resolution: r.width && r.height ? `${r.width}x${r.height}` : '',
       frameRate: r.frameRate || '',
       codecs: r.codecs || '',
-      audio: mpd.audioRepresentations.length
-        ? (mpd.audioRepresentations[0].codecs || mpd.audioRepresentations[0].audioSamplingRate || 'audio')
-        : '',
+      audio: audio ? (audio.codecs || audio.audioSamplingRate || 'audio') : '',
       mimeType: r.mimeType,
       segments: r.segments.length,
     }));

@@ -203,18 +203,23 @@ function segmentsFromTemplate(st, rep, baseUrl, budget) {
 /** Collect segment refs from a SegmentList element. */
 function segmentsFromList(sl, rep, baseUrl, budget) {
   const init = kid(sl, 'Initialization');
-  const initUrl = init && init.attrs.sourceURL ? abs(init.attrs.sourceURL, baseUrl) : null;
+  const initRange = init?.attrs.range || null;
+  const initUrl = init?.attrs.sourceURL || initRange ? abs(init.attrs.sourceURL || '', baseUrl) : null;
+  const timescale = num(sl.attrs.timescale, 1) || 1;
+  const duration = num(sl.attrs.duration, 0) / timescale;
+  const startNumber = sl.attrs.startNumber === undefined ? null : num(sl.attrs.startNumber, 1);
   accountUrl(initUrl, budget);
   const segments = [];
   for (const su of kids(sl, 'SegmentURL')) {
-    if (!su.attrs.media) continue;
+    if (!su.attrs.media && !su.attrs.mediaRange) continue;
     addSegment(segments, {
-      url: abs(su.attrs.media, baseUrl),
-      duration: num(su.attrs.duration, 0),
+      url: abs(su.attrs.media || '', baseUrl),
+      duration: num(su.attrs.duration, duration),
+      number: startNumber === null ? undefined : startNumber + segments.length,
       mediaRange: su.attrs.mediaRange || null,
     }, budget);
   }
-  return { initUrl, segments };
+  return { initUrl, initRange, segments };
 }
 
 /** Collect segment ref from a SegmentBase element (whole file, index ignored). */
@@ -233,7 +238,7 @@ function segmentsFromBase(sb, rep, baseUrl, budget) {
 /**
  * Parse an MPD document.
  * @returns {{live:boolean, durationSec:number, minimumUpdatePeriodSec:number,
- *   representations:Array, audioRepresentations:Array}}
+ *   periods:Array, representations:Array, audioRepresentations:Array}}
  * representation: {id, bandwidth, width, height, frameRate, codecs, mimeType,
  *   audioSamplingRate, segments:[{url,duration?}], initUrl?, baseUrl?}
  */
@@ -257,18 +262,38 @@ export function parseMpd(text, baseUrl) {
   const budget = { count: 0, characters: 0 };
   const mpdBase = inheritedBase(mpd, baseUrl);
 
-  const periods = kids(mpd, 'Period');
-  for (const period of periods) {
+  const periodNodes = kids(mpd, 'Period');
+  const starts = [];
+  const periods = [];
+  const keys = new Set();
+  for (const [index, period] of periodNodes.entries()) {
+    const previousDuration = periodNodes[index - 1]?.attrs.duration;
+    const previousStart = starts[index - 1];
+    starts.push(period.attrs.start ? parseDuration(period.attrs.start)
+      : index === 0 && !live ? 0
+      : previousStart != null && previousDuration ? previousStart + parseDuration(previousDuration)
+      : null);
+  }
+  for (const [index, period] of periodNodes.entries()) {
     const periodBase = inheritedBase(period, mpdBase);
-    let periodDur = durationSec;
-    if (period.attrs.duration) periodDur = parseDuration(period.attrs.duration);
+    const id = period.attrs.id || '';
+    const start = starts[index];
+    const end = starts[index + 1] ?? (index === periodNodes.length - 1 && durationSec > 0 ? durationSec : null);
+    const periodDur = period.attrs.duration ? parseDuration(period.attrs.duration)
+      : start != null && end != null ? Math.max(0, end - start)
+      : periodNodes.length === 1 ? durationSec : 0;
+    const key = id ? 'id:' + id : start == null ? 'index:' + index : 'start:' + start;
+    if (keys.has(key)) throw new Error('DASH Period has a duplicate identifier');
+    keys.add(key);
+    const group = { key, id, start, duration: periodDur, representations: [], audioRepresentations: [] };
+    periods.push(group);
     const sets = kids(period, 'AdaptationSet');
-    for (const as of sets) {
+    for (const [setIndex, as] of sets.entries()) {
       const adaptationBase = inheritedBase(as, periodBase);
       const asMime = as.attrs.mimeType || '';
       const asCodecs = as.attrs.codecs || '';
       const reps = kids(as, 'Representation');
-      for (const rep of reps) {
+      for (const [repIndex, rep] of reps.entries()) {
         rep._periodDuration = periodDur;
         const mime = rep.attrs.mimeType || asMime;
         const codecs = rep.attrs.codecs || asCodecs;
@@ -277,6 +302,9 @@ export function parseMpd(text, baseUrl) {
         const bandwidth = num(rep.attrs.bandwidth, 0);
         const entry = {
           id: rep.attrs.id || `r${representations.length + audioRepresentations.length}`,
+          trackKey: JSON.stringify([as.attrs.id ?? setIndex, rep.attrs.id ?? repIndex]),
+          periodId: id,
+          language: as.attrs.lang,
           bandwidth,
           width, height,
           frameRate: rep.attrs.frameRate || as.attrs.frameRate || '',
@@ -307,6 +335,7 @@ export function parseMpd(text, baseUrl) {
         } else if (sl) {
           const r = segmentsFromList(sl, rep, rep._baseUrl, budget);
           entry.initUrl = r.initUrl;
+          entry.initRange = r.initRange;
           entry.segments = r.segments;
         } else if (sb) {
           const r = segmentsFromBase(sb, rep, rep._baseUrl, budget);
@@ -319,13 +348,18 @@ export function parseMpd(text, baseUrl) {
 
         const isAudio = (mime || '').startsWith('audio') ||
           (!width && !height && (mime || codecs).indexOf('video') !== 0 && /audio|mp4a|opus|ac-3|ec-3/i.test(mime + codecs));
-        if (isAudio && !width && !height) audioRepresentations.push(entry);
-        else representations.push(entry);
+        if (isAudio && !width && !height) {
+          audioRepresentations.push(entry);
+          group.audioRepresentations.push(entry);
+        } else {
+          representations.push(entry);
+          group.representations.push(entry);
+        }
       }
     }
   }
 
-  return { live, durationSec, minimumUpdatePeriodSec, representations, audioRepresentations };
+  return { live, durationSec, minimumUpdatePeriodSec, periods, representations, audioRepresentations };
 }
 
 /** Parse ISO 8601 duration (PnDTnHnMnS) -> seconds. */

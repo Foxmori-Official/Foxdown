@@ -21,7 +21,8 @@ import { filterVariants, filterAdSegments, parseCustomRange } from './selector.j
 import { buildSaveName } from '../util/naming.js';
 import { parseMaster, parseMedia, isMasterPlaylist } from './hls.js';
 import { parseMpd } from './dash.js';
-import { remuxToMp4, muxTracks, concatFiles } from './mux.js';
+import { planDashPeriods, migrateDashSegments } from './dash-plan.js';
+import { remuxToMp4, muxTracks, concatFiles, writeDashOutput } from './mux.js';
 import { sanitizeFilename } from '../util/helpers.js';
 import { writeJsonAtomic } from '../util/atomic-json.js';
 import { readMetadata } from '../util/metadata.js';
@@ -256,7 +257,7 @@ export class NativeStreamEngine extends EventEmitter {
     clearInterval(ctx.emitTimer);
     ctx.emitTimer = setInterval(() => {
       const t = this.store.getStreamTask(task.id);
-      if (!t) return;
+      if (t?.status !== 'downloading') return;
       const done = Object.keys(ctx.manifest?.segments || {}).length;
       const total = Math.max(ctx.manifest?.totalSegments ?? 0, done);
       const speed = this._speed(ctx);
@@ -302,14 +303,10 @@ export class NativeStreamEngine extends EventEmitter {
     const resp = await this._fetch(task.url, headers, ctx, { isPlaylist: true });
     const text = (await readMetadata(resp)).toString('utf8');
 
-    let plan;
-    if (/<MPD[\s>]/.test(text)) {
-      plan = this._planDash(task, ctx, text);
-    } else if (isMasterPlaylist(text)) {
-      plan = await this._planHlsMaster(task, ctx, text, headers);
-    } else {
-      plan = this._planHlsMedia(task, ctx, text, task.url);
-    }
+    if (/<MPD[\s>]/.test(text)) return this._runDash(task, ctx, text, headers, threads);
+    const plan = isMasterPlaylist(text)
+      ? await this._planHlsMaster(task, ctx, text, headers)
+      : this._planHlsMedia(task, ctx, text, task.url);
     ctx.manifest.format = plan.format;
 
     // 2.5 广告分片剔除 + custom-range 截取（N_m3u8DL --ad-keyword / --custom-range 语义）
@@ -317,7 +314,7 @@ export class NativeStreamEngine extends EventEmitter {
     if (plan.audio) plan.audio.segments = filterAdSegments(plan.audio.segments, task.options?.adKeywords);
     if (!plan.live && task.options?.customRange) {
       const [s, e] = parseCustomRange(task.options.customRange, plan.segments);
-      if (plan.format === 'hls' && plan.audio) {
+      if (plan.audio) {
         const duration = (sum, seg) => sum + seg.duration;
         const start = plan.segments.slice(0, s).reduce(duration, 0);
         const end = plan.segments.slice(0, e).reduce(duration, 0);
@@ -368,7 +365,8 @@ export class NativeStreamEngine extends EventEmitter {
       if (st.size > 0) return p;
     } catch {}
     const segment = { uri };
-    if (byterange) {
+    if (Array.isArray(byterange)) segment.byterange = byterange;
+    else if (byterange) {
       const [length, offset = 0] = byterange.split('@').map(Number);
       segment.byterange = [offset, length];
     }
@@ -486,53 +484,117 @@ export class NativeStreamEngine extends EventEmitter {
     return { format: 'hls', segments, init: media.map || null, mediaSequence: media.mediaSequence };
   }
 
-  _planDash(task, ctx, text) {
-    const mpd = parseMpd(text, task.url);
-    ctx.live = mpd.live;
-    const hasVideo = mpd.representations.length > 0;
-    const sel = this._pickVariant(
-      (hasVideo ? mpd.representations : mpd.audioRepresentations).map(r => ({ ...r, resolution: r.width && r.height ? `${r.width}x${r.height}` : '' })),
-      task.options?.select,
-    );
-    if (!sel) throw new Error('MPD has no usable media representations');
-
-    const toSeg = (rep) => rep.segments.map((s, i) => ({
-      index: i,
-      seq: s.number ?? (s.time != null ? s.time : i),
-      manifestKey: s.url,                 // urls are stable identifiers for DASH
-      uri: s.url,
-      duration: s.duration || 0,
-      key: null,
-      map: null,
-      byterange: s.mediaRange ? (() => {
-        const [a, b] = s.mediaRange.split('-').map(Number);
-        return [a, b - a + 1];
-      })() : null,
-      discontinuity: false,
-    }));
-
-    const plan = {
-      format: 'dash',
-      playlistUrl: task.url,
-      segments: toSeg(sel),
-      init: sel.initUrl ? { uri: sel.initUrl } : null,
-      mediaSequence: 0,
-      targetDuration: 4,
-      endList: !mpd.live,
-      live: mpd.live,
-      variant: sel,
-      updatePeriodSec: mpd.minimumUpdatePeriodSec || 5,
-    };
-
-    if (hasVideo && mpd.audioRepresentations.length) {
-      const bestAudio = mpd.audioRepresentations.reduce((a, b) => (b.bandwidth > (a?.bandwidth ?? -1) ? b : a), null);
-      plan.audio = {
-        format: 'dash',
-        segments: toSeg(bestAudio),
-        init: bestAudio.initUrl ? { uri: bestAudio.initUrl } : null,
-      };
+  async _runDash(task, ctx, text, headers, threads) {
+    let mpd = parseMpd(text, task.url);
+    const manifest = ctx.manifest;
+    const firstSnapshot = !manifest.dashPeriods;
+    if (firstSnapshot && (mpd.live || task.progress?.live) && Object.keys(manifest.segments).length) {
+      throw new Error('Previous DASH live segments have no Period information. Restart the task to record the current stream.');
     }
-    return plan;
+    const recordingLive = Boolean(mpd.live || manifest.dashLive);
+    manifest.format = 'dash';
+    manifest.dashLive = recordingLive;
+    ctx.live = recordingLive;
+    const limit = Number(task.options?.liveRecordLimitMin);
+    const deadline = recordingLive && limit > 0 ? Date.now() + limit * 60000 : Infinity;
+
+    manifest.dashPeriods ||= {};
+    let periods = planDashPeriods(mpd, manifest.dashPeriods, task.options || {}, this._pickVariant, recordingLive);
+    if (firstSnapshot) {
+      manifest.segments = !recordingLive && mpd.periods.length === 1 ? migrateDashSegments(manifest.segments, periods) : {};
+    }
+    if (Object.keys(manifest.segments).length || Object.keys(manifest.dashPeriods).length) {
+      const files = new Set((await fs.promises.readdir(this._dir(task.id), { withFileTypes: true }))
+        .filter(file => file.isFile()).map(file => file.name));
+      for (const [key, segment] of Object.entries(manifest.segments)) {
+        if (!files.has(segment.file)) delete manifest.segments[key];
+      }
+      for (const record of Object.values(manifest.dashPeriods)) {
+        for (const track of [record.main, record.audio]) {
+          if (track?.initFile && !files.has(track.initFile)) delete track.initFile;
+        }
+      }
+    }
+    if (!recordingLive) {
+      const selected = new Set(periods.flatMap(({ main, audio }) => [main, audio].filter(Boolean)
+        .flatMap(track => track.segments.map(segment => this._mkey(track.prefix, segment)))));
+      for (const key of Object.keys(manifest.segments)) {
+        if (!selected.has(key)) delete manifest.segments[key];
+      }
+      const ids = new Set(periods.map(period => period.id));
+      for (const id of Object.keys(manifest.dashPeriods)) {
+        if (!ids.has(id)) delete manifest.dashPeriods[id];
+      }
+    }
+    ctx.bytesDownloaded = Object.values(manifest.segments).reduce((bytes, segment) => bytes + (segment.rawSize || segment.size || 0), 0);
+    this._startProgressTicker(task, ctx);
+
+    while (true) {
+      if (ctx.abort.signal.aborted) throw ctx.cancelled ? CANCEL : PAUSE;
+      if (Date.now() >= deadline) break;
+      const newKeys = new Set();
+      for (const { main, audio } of periods) {
+        for (const track of [main, audio].filter(Boolean)) {
+          for (const segment of track.segments) {
+            const key = this._mkey(track.prefix, segment);
+            if (!manifest.segments[key]) newKeys.add(key);
+          }
+        }
+      }
+      manifest.totalSegments = Object.keys(manifest.segments).length + newKeys.size;
+      for (const { id, start, variant, main, audio } of periods) {
+        const record = manifest.dashPeriods[id] ||= {
+          start,
+          variant: { resolution: variant.resolution, codecs: variant.codecs,
+            bandwidth: variant.bandwidth, frameRate: variant.frameRate },
+        };
+        record.start ??= start;
+        for (const name of ['main', 'audio']) {
+          const track = name === 'main' ? main : audio;
+          if (!track?.segments.length) continue;
+          const saved = record[name] ||= { key: track.key, prefix: track.prefix, mimeType: track.mimeType };
+          if (!saved.initFile && track.init) {
+            const filename = track.prefix + 'init.bin';
+            await this._ensureInit(task, ctx, track.init.uri, headers, filename, track.init.byterange);
+            saved.initFile = filename;
+          }
+          await this._downloadSegments(task, ctx, track.segments, headers, threads, track.prefix);
+        }
+      }
+      await this._saveManifestNow(ctx);
+      if (!mpd.live) break;
+
+      const wait = Math.max(1000, (mpd.minimumUpdatePeriodSec || 5) * 1000);
+      await this._sleep(Math.min(wait, Math.max(0, deadline - Date.now())), ctx);
+      if (Date.now() >= deadline) break;
+      const response = await this._fetch(task.url, headers, ctx, { isPlaylist: true });
+      mpd = parseMpd((await readMetadata(response)).toString('utf8'), task.url);
+      periods = planDashPeriods(mpd, manifest.dashPeriods, task.options || {}, this._pickVariant, recordingLive);
+    }
+
+    const dir = this._dir(task.id);
+    const tracks = new Map();
+    for (const segment of Object.values(manifest.segments)) {
+      if (!tracks.has(segment.track)) tracks.set(segment.track, []);
+      tracks.get(segment.track).push(segment);
+    }
+    const files = track => {
+      const segments = tracks.get(track?.prefix);
+      if (!segments?.length) return [];
+      return [
+        ...(track.initFile ? [track.initFile] : []),
+        ...segments.sort((a, b) => a.idx - b.idx).map(segment => segment.file),
+      ].map(file => path.join(dir, file));
+    };
+    const ordered = recordingLive ? Object.values(manifest.dashPeriods)
+      : periods.map(period => manifest.dashPeriods[period.id]).filter(Boolean);
+    if (recordingLive && ordered.every(period => period.start != null)) ordered.sort((a, b) => a.start - b.start);
+    const outputs = ordered
+      .map(period => ({ ...period, mainFiles: files(period.main), audioFiles: files(period.audio) }))
+      .filter(period => period.mainFiles.length);
+    if (!outputs.length) throw new Error('DASH download has no media segments');
+    if (ctx.abort.signal.aborted) throw ctx.cancelled ? CANCEL : PAUSE;
+    await this._finalize(task, ctx, { format: 'dash', variant: outputs[0].variant, periods: outputs });
   }
 
   /* ---- live loop ---- */
@@ -540,8 +602,7 @@ export class NativeStreamEngine extends EventEmitter {
   async _runLive(task, ctx, plan, headers, threads) {
     const limitMin = Number(task.options?.liveRecordLimitMin) || 0;
     const deadline = limitMin > 0 ? Date.now() + limitMin * 60000 : Infinity;
-    const isDash = plan.format === 'dash';
-    const waitSec = isDash ? Math.max(1, plan.updatePeriodSec || 5) : Math.max(1, plan.targetDuration || 4);
+    const waitSec = Math.max(1, plan.targetDuration || 4);
 
     let current = plan;
     while (true) {
@@ -560,10 +621,8 @@ export class NativeStreamEngine extends EventEmitter {
       await this._sleep(waitSec * 1000, ctx);
       const resp = await this._fetch(current.playlistUrl, headers, ctx, { isPlaylist: true });
       const text = (await readMetadata(resp)).toString('utf8');
-      current = isDash
-        ? this._planDash(task, ctx, text)
-        : this._planHlsMedia(task, ctx, text, current.playlistUrl);
-      if (!isDash && plan.audio?.playlistUrl) {
+      current = this._planHlsMedia(task, ctx, text, current.playlistUrl);
+      if (plan.audio?.playlistUrl) {
         current.audio = await this._loadHlsAudio(plan.audio.playlistUrl, headers, ctx);
         current.audio.segments = filterAdSegments(current.audio.segments, task.options?.adKeywords);
       }
@@ -571,6 +630,7 @@ export class NativeStreamEngine extends EventEmitter {
   }
 
   _sleep(ms, ctx) {
+    if (ctx.abort.signal.aborted) return Promise.reject(ctx.cancelled ? CANCEL : PAUSE);
     return new Promise((resolve, reject) => {
       const onAbort = () => { cleanup(); reject(ctx.cancelled ? CANCEL : PAUSE); };
       const cleanup = () => { clearTimeout(to); ctx.abort.signal.removeEventListener('abort', onAbort); };
@@ -585,22 +645,29 @@ export class NativeStreamEngine extends EventEmitter {
 
   async _downloadSegments(task, ctx, segments, headers, threads, prefix) {
     const store2 = ctx.manifest.segments;
-    const pending = segments.filter(s => !store2[this._mkey(prefix, s)]);
+    const pending = [...new Map(segments.filter(s => !store2[this._mkey(prefix, s)])
+      .map(segment => [this._mkey(prefix, segment), segment])).values()];
     if (pending.length) {
-      ctx.manifest.totalSegments = Object.keys(store2).length + pending.length;
+      if (ctx.manifest.format !== 'dash') ctx.manifest.totalSegments = Object.keys(store2).length + pending.length;
       await this._saveManifestNow(ctx);
     }
 
     let cursor = 0;
+    let failure;
     const self = this;
     async function worker() {
-      while (cursor < pending.length) {
-        if (ctx.abort.signal.aborted) throw ctx.cancelled ? CANCEL : PAUSE;
-        const seg = pending[cursor++];
-        await self._downloadOne(task, ctx, seg, headers, prefix);
+      try {
+        while (!failure && cursor < pending.length) {
+          if (ctx.abort.signal.aborted) throw ctx.cancelled ? CANCEL : PAUSE;
+          const seg = pending[cursor++];
+          await self._downloadOne(task, ctx, seg, headers, prefix);
+        }
+      } catch (error) {
+        failure ||= error;
       }
     }
     await Promise.all(Array.from({ length: Math.min(threads, Math.max(1, pending.length)) }, worker));
+    if (failure) throw failure;
   }
 
   async _downloadOne(task, ctx, seg, headers, prefix) {
@@ -624,6 +691,7 @@ export class NativeStreamEngine extends EventEmitter {
           uri: seg.uri,
           seq: seg.seq,
           idx: seg.seq ?? seg.index,
+          ...(ctx.manifest.format === 'dash' ? { track: prefix } : {}),
         };
         ctx.manifestDirty = true;
         if (attempt > 0 || (seg.index % 8) === 0) await this._saveManifestNow(ctx);
@@ -757,39 +825,38 @@ export class NativeStreamEngine extends EventEmitter {
     }
     const wantMux = (task.options?.mux !== false) && hasFfmpeg();
 
-    const videoFiles = [
+    const videoFiles = plan.format === 'hls' ? [
       ...(ctx.initFile ? [ctx.initFile] : []),
       ...this._collectPrefix(ctx, '', 'audio_'),
-    ];
-    const audioSegments = this._collectPrefix(ctx, 'audio_', null);
+    ] : [];
+    const audioSegments = plan.audio ? this._collectPrefix(ctx, 'audio_', null) : [];
 
-    const outputFiles = [];
+    let outputFiles = [];
     let mainOut;
-    const reserve = async extension => {
-      const output = await reserveOutputPath(task.saveDir, name + extension);
+    const reserve = async (extension, suffix = '') => {
+      const output = await reserveOutputPath(task.saveDir, name + suffix + extension);
       ctx.pendingOutputs.push(output);
       return output;
     };
 
-    if (plan.audio && audioSegments.length) {
+    if (plan.format === 'dash') {
+      outputFiles = await writeDashOutput(plan.periods, dir, wantMux, reserve, ctx.abort.signal);
+      [mainOut] = outputFiles;
+    } else if (plan.audio && audioSegments.length) {
       const audioFiles = [...(ctx.audioInitFile ? [ctx.audioInitFile] : []), ...audioSegments];
-      const hls = plan.format === 'hls';
       if (wantMux) {
         const videoTrack = await concatFiles(videoFiles, path.join(dir, 'video.track'));
         const audioTrack = await concatFiles(audioFiles, path.join(dir, 'audio.track'));
-        mainOut = await muxTracks(videoTrack, audioTrack, await reserve(hls ? '.mp4' : '.mkv'));
+        mainOut = await muxTracks(videoTrack, audioTrack, await reserve('.mp4'));
         outputFiles.push(mainOut);
       } else {
-        mainOut = await concatFiles(videoFiles, await reserve(hls && !ctx.initFile ? '.ts' : '.mp4'));
-        let audioSuffix = '.audio.m4s';
-        if (hls) {
-          const audioUri = plan.audio.segments[0]?.uri || '';
-          audioSuffix = ctx.audioInitFile ? '.audio.m4a' : /\.aac(?:[?#]|$)/i.test(audioUri) ? '.audio.aac' : '.audio.ts';
-        }
+        mainOut = await concatFiles(videoFiles, await reserve(ctx.initFile ? '.mp4' : '.ts'));
+        const audioUri = plan.audio.segments[0]?.uri || '';
+        const audioSuffix = ctx.audioInitFile ? '.audio.m4a' : /\.aac(?:[?#]|$)/i.test(audioUri) ? '.audio.aac' : '.audio.ts';
         const audioOut = await concatFiles(audioFiles, await reserve(audioSuffix));
         outputFiles.push(mainOut, audioOut);
       }
-    } else if (plan.format === 'hls') {
+    } else {
       const outExt = wantMux ? '.mp4' : '.ts';
       mainOut = await reserve(outExt);
       if (wantMux) {
@@ -797,11 +864,6 @@ export class NativeStreamEngine extends EventEmitter {
       } else {
         mainOut = await concatFiles(videoFiles, mainOut);
       }
-      outputFiles.push(mainOut);
-    } else {
-      mainOut = await reserve('.mp4');
-      if (wantMux) mainOut = await remuxToMp4(videoFiles, mainOut);
-      else await concatFiles(videoFiles, mainOut);
       outputFiles.push(mainOut);
     }
 
