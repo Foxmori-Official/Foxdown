@@ -1,0 +1,12 @@
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#faf9f4, #1c291f);
+  --surface: light-dark(#fffefa, #26342a);
+  --ink: light-dark(#293d33, #eeeddf);
+  --muted: light-dark(#596957, #b0b9a3);
+  --line: light-dark(#e0e3d6, #414f3b);
+  --accent: light-dark(#2e5943, #adc795);
+  --on-accent: light-dark(#fffefa, #1c291f);
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }

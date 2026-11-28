@@ -3,6 +3,7 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const { spawn } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
+const { createAboutCommand } = require('./about.cjs');
 
 app.setName('Foxdown');
 
@@ -10,6 +11,7 @@ const port = Number(process.env.FOXDOWN_PORT) || 16801;
 const appUrl = `http://127.0.0.1:${port}`;
 const root = app.getAppPath();
 const runtime = app.isPackaged ? path.join(process.resourcesPath, 'runtime') : root;
+const releaseUpdatesUrl = pathToFileURL(path.join(runtime, 'extension', 'release-updates.mjs')).href;
 const logo = path.join(root, 'web', 'public', 'logo.png');
 const setupFile = path.join(__dirname, 'setup.html');
 const setupUrl = pathToFileURL(setupFile).href;
@@ -17,6 +19,7 @@ const dataDir = process.env.DATA_DIR || path.join(app.getPath('userData'), 'data
 const downloadDir = process.env.DOWNLOAD_DIR || path.join(app.getPath('downloads'), 'Foxdown');
 const binDir = process.env.FOXDOWN_BIN_DIR
   || (app.isPackaged ? path.join(runtime, 'bin') : path.join(root, 'bin', (process.platform === 'darwin' ? 'mac' : 'win') + '-' + process.arch));
+const showAbout = createAboutCommand({ dataDir, logo, root });
 
 let mainWindow;
 let tray;
@@ -171,6 +174,104 @@ function showWindow() {
   mainWindow.focus();
 }
 
+function installMenus() {
+  const chinese = app.getLocale().startsWith('zh');
+  const updateLabel = chinese ? '检查更新…' : 'Check for Updates…';
+  const updateId = 'check-for-updates';
+  const currentVersion = app.getVersion();
+  const versionDetail = chinese ? `当前版本 v${currentVersion}` : `Current version v${currentVersion}`;
+  const updateItems = [];
+  let checking = false;
+  const showMessage = options => {
+    const window = BrowserWindow.getFocusedWindow();
+    const message = { title: 'Foxdown', noLink: true, buttons: [chinese ? '确定' : 'OK'], ...options };
+    return window?.isVisible() ? dialog.showMessageBox(window, message) : dialog.showMessageBox(message);
+  };
+
+  async function checkForUpdates() {
+    if (checking || isQuitting) return;
+    checking = true;
+    for (const item of updateItems) item.enabled = false;
+    try {
+      const { checkReleaseUpdate } = await import(releaseUpdatesUrl);
+      const { available, version, releaseUrl } = await checkReleaseUpdate(currentVersion);
+      if (isQuitting) return;
+      if (!available) {
+        await showMessage({
+          type: 'info',
+          message: chinese ? 'Foxdown 已是最新版本。' : 'Foxdown is up to date.',
+          detail: versionDetail,
+        });
+        return;
+      }
+      const { response } = await showMessage({
+        type: 'info',
+        message: chinese ? `发现新版本 v${version}` : `Version v${version} is available.`,
+        detail: versionDetail,
+        buttons: chinese ? ['查看发布页面', '稍后'] : ['View Release', 'Later'],
+        defaultId: 0,
+        cancelId: 1,
+      });
+      if (response === 0 && !isQuitting) {
+        await shell.openExternal(releaseUrl).catch(async error => {
+          console.error('Could not open Foxdown release:', error.message);
+          if (!isQuitting) {
+            await showMessage({
+              type: 'warning',
+              message: chinese ? '无法打开发布页面。' : 'Could not open the release page.',
+            });
+          }
+        });
+      }
+    } catch (error) {
+      console.error('Foxdown update check:', error.message);
+      if (!isQuitting) {
+        await showMessage({
+          type: 'warning',
+          message: chinese ? '无法检查更新，请稍后再试。' : 'Could not check for updates. Please try again later.',
+        });
+      }
+    } finally {
+      for (const item of updateItems) item.enabled = true;
+      checking = false;
+    }
+  }
+
+  const updateItem = {
+    id: updateId,
+    label: updateLabel,
+    click: () => { void checkForUpdates().catch(console.error); },
+  };
+  const aboutItem = { id: 'about-foxdown', label: chinese ? '关于 Foxdown' : 'About Foxdown', click: showAbout };
+  const isMac = process.platform === 'darwin';
+  const menu = Menu.buildFromTemplate([
+    ...(isMac ? [{
+      label: app.name,
+      submenu: [
+        aboutItem, updateItem, { type: 'separator' },
+        { role: 'services' }, { type: 'separator' },
+        { role: 'hide' }, { role: 'hideOthers' }, { role: 'unhide' },
+        { type: 'separator' }, { role: 'quit' },
+      ],
+    }] : []),
+    { role: 'fileMenu' }, { role: 'editMenu' }, { role: 'viewMenu' }, { role: 'windowMenu' },
+    ...(!isMac ? [{ role: 'help', label: chinese ? '帮助' : 'Help', submenu: [aboutItem, updateItem] }] : []),
+  ]);
+  Menu.setApplicationMenu(menu);
+  tray = new Tray(nativeImage.createFromPath(logo).resize({ width: 20, height: 20 }));
+  tray.setToolTip('Foxdown');
+  const trayMenu = Menu.buildFromTemplate([
+    { label: chinese ? '显示 Foxdown' : 'Show Foxdown', click: showWindow },
+    aboutItem,
+    updateItem,
+    { type: 'separator' },
+    { role: 'quit', label: chinese ? '退出 Foxdown' : 'Quit Foxdown' },
+  ]);
+  tray.setContextMenu(trayMenu);
+  updateItems.push(menu.getMenuItemById(updateId), trayMenu.getMenuItemById(updateId));
+  tray.on('click', showWindow);
+}
+
 function createWindow() {
   const available = screen.getPrimaryDisplay().workAreaSize;
   const width = Math.min(1360, available.width - 24);
@@ -247,15 +348,8 @@ if (!app.requestSingleInstanceLock()) {
   app.on('activate', showWindow);
 
   app.whenReady().then(async () => {
-    const chinese = app.getLocale().startsWith('zh');
+    installMenus();
     createWindow();
-    tray = new Tray(nativeImage.createFromPath(logo).resize({ width: 20, height: 20 }));
-    tray.setToolTip('Foxdown');
-    tray.setContextMenu(Menu.buildFromTemplate([
-      { label: chinese ? '显示 Foxdown' : 'Show Foxdown', click: showWindow },
-      { role: 'quit', label: chinese ? '退出 Foxdown' : 'Quit Foxdown' },
-    ]));
-    tray.on('click', showWindow);
     handleArgv(process.argv.slice(app.isPackaged ? 1 : 2));
     await openSetup();
     void launchBackend();

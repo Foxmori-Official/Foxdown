@@ -47,10 +47,12 @@ macOS 和 Windows 安装包内置 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 及
 
 ## 数据与升级
 
+- 在 macOS 的「Foxdown」菜单、Windows 的「帮助」菜单或系统托盘菜单中打开「关于 Foxdown」，可查看版本、项目主页、发布版本及应用附带的完整 MIT 许可证。
 - macOS 的数据默认位于 `~/Library/Application Support/Foxdown/data`。
 - Windows 的数据默认位于 `%APPDATA%\Foxdown\data`。
 - 桌面安装版的引擎位于应用资源目录 `runtime/bin`，下载默认保存到用户的 `Downloads/Foxdown`。
-- 桌面版左侧显示版本号。在「设置 → 基本」的「进阶设置」上方，可检查 GitHub 上的最新正式版本，也可设置登录时是否打开 Foxdown。发现更新时可打开下载页。关闭旧版再安装新版，Foxdown 会继续使用现有用户目录。
+- 在 macOS 的「Foxdown」菜单或系统托盘菜单中可选择「检查更新」。Windows 可通过系统托盘菜单检查，也可按 Alt 显示菜单栏，再打开「帮助」。发现新版时可以打开 GitHub 发布页。
+- 在侧栏「设置 → 版本更新」可查看当前版本和检查更新。登录时打开 Foxdown 的开关位于「设置 → 基本」。关闭旧版再安装新版，Foxdown 会继续使用现有用户目录。
 - 扩展工具栏面板和选项页都显示扩展版本。打开选项页检查更新，下载 ZIP 后解压并替换原目录，再到浏览器的扩展管理页重新加载。
 - 从旧版本迁移时先退出两个程序，再备份和复制旧目录下的 `data` 内容。保留原下载目录，未完成任务的会话可能记录原文件路径。确认 Web API Token 后再连接浏览器扩展。
 

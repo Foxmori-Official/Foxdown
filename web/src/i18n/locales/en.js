@@ -143,6 +143,7 @@ export default {
     updateAvailable: 'Version v{version} is available.',
     updateError: 'Could not check for updates. Please try again later.',
     groupBasic: 'General',
+    groupUpdates: 'Updates',
     groupBt: 'BT / Seeding',
     groupStream: 'Streaming (m3u8 / mpd)',
     downloadDir: 'Download directory',

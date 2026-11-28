@@ -68,6 +68,136 @@ try {
   await app.locator('#connectionToken').fill(token);
   await app.locator('.connection-card button[type=submit]').click();
   await app.locator('.conn-status.online').waitFor();
+  const menuUpdate = await desktop.evaluate(async ({ app, Menu, dialog, shell }, { releases, version, nextVersion }) => {
+    const menu = Menu.getApplicationMenu();
+    const parent = menu.items.find(item => item.submenu?.getMenuItemById('check-for-updates'));
+    const item = parent?.submenu.getMenuItemById('check-for-updates');
+    if (!item) throw new Error('The desktop menu has no update command');
+    const originalFetch = globalThis.fetch;
+    const originalDialog = dialog.showMessageBox;
+    const originalOpen = shell.openExternal;
+    const requests = [];
+    const messages = [];
+    const opened = [];
+    const disabledDuringCheck = [];
+    try {
+      for (const [tag, action, failToOpen] of [[version, 0], [nextVersion, 1], [nextVersion, 0], [null, 0], [nextVersion, 0, true]]) {
+        shell.openExternal = async url => {
+          if (failToOpen) throw new Error('Browser unavailable');
+          opened.push(url);
+        };
+        globalThis.fetch = async (url, options) => {
+          if (url !== releases + '/latest') return originalFetch(url, options);
+          requests.push([options.method, options.credentials]);
+          return tag ? { ok: true, url: releases + '/tag/v' + tag } : { ok: false, status: 503 };
+        };
+        dialog.showMessageBox = async (...args) => {
+          const { message, detail, type, cancelId } = args.at(-1);
+          messages.push({ message, detail, type, cancelId });
+          return { response: action };
+        };
+        item.click({}, null, null);
+        disabledDuringCheck.push(!item.enabled);
+        item.click({}, null, null);
+        for (let attempt = 0; !item.enabled; attempt++) {
+          if (attempt >= 100) throw new Error('The update command did not re-enable after checking');
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+      dialog.showMessageBox = originalDialog;
+      shell.openExternal = originalOpen;
+    }
+    return {
+      label: item.label, parentLabel: parent.label,
+      hasAbout: parent.submenu.items.some(entry => entry.id === 'about-foxdown'),
+      chinese: app.getLocale().startsWith('zh'), disabledDuringCheck, requests, messages, opened,
+    };
+  }, { releases, version, nextVersion });
+  assert.equal(menuUpdate.label, menuUpdate.chinese ? '检查更新…' : 'Check for Updates…');
+  if (process.platform === 'darwin') {
+    assert.equal(menuUpdate.parentLabel, 'Foxdown');
+    assert.equal(menuUpdate.hasAbout, true);
+  } else {
+    assert.equal(menuUpdate.parentLabel, menuUpdate.chinese ? '帮助' : 'Help');
+  }
+  assert.deepEqual(menuUpdate.disabledDuringCheck, Array.from({ length: 5 }, () => true));
+  assert.deepEqual(menuUpdate.requests, Array.from({ length: 5 }, () => ['HEAD', 'omit']));
+  assert.equal(menuUpdate.messages[0].message, menuUpdate.chinese ? 'Foxdown 已是最新版本。' : 'Foxdown is up to date.');
+  assert.ok(menuUpdate.messages[0].detail.endsWith('v' + version));
+  assert.equal(menuUpdate.messages[1].message, menuUpdate.chinese ? `发现新版本 v${nextVersion}` : `Version v${nextVersion} is available.`);
+  assert.equal(menuUpdate.messages[1].cancelId, 1);
+  assert.equal(menuUpdate.messages[3].type, 'warning');
+  assert.equal(menuUpdate.messages.at(-1).message,
+    menuUpdate.chinese ? '无法打开发布页面。' : 'Could not open the release page.');
+  assert.equal(menuUpdate.messages.at(-1).type, 'warning');
+  assert.deepEqual(menuUpdate.opened, [`${releases}/tag/v${nextVersion}`]);
+
+  const clickAbout = () => desktop.evaluate(({ Menu }) => {
+    Menu.getApplicationMenu().getMenuItemById('about-foxdown').click({}, null, null);
+  });
+  async function openAbout() {
+    const opened = desktop.waitForEvent('window');
+    await clickAbout();
+    const page = await opened;
+    await page.locator('#actions').waitFor();
+    return page;
+  }
+  const about = await openAbout();
+  assert.equal(await about.title(), 'About Foxdown');
+  assert.equal(await about.locator('#version').innerText(), `v${version}`);
+  await about.waitForFunction(() => {
+    const image = document.querySelector('.app-icon');
+    return image.complete && image.naturalWidth > 0;
+  });
+  await clickAbout();
+  assert.equal(desktop.windows().filter(page => new URL(page.url()).pathname.endsWith('/about.html')).length, 1);
+  const licenseButton = about.getByRole('button', { name: 'Full license', exact: true });
+  await licenseButton.focus();
+  await about.keyboard.press('Enter');
+  const licenseDialog = about.getByRole('dialog', { name: 'License and notices', exact: true });
+  await licenseDialog.waitFor();
+  assert.equal(await licenseDialog.locator('pre').textContent(), await fs.readFile(path.join(root, 'LICENSE'), 'utf8'));
+  await about.keyboard.press('Escape');
+  assert.equal(await licenseDialog.count(), 0);
+  assert.equal(await licenseButton.evaluate(element => element === document.activeElement), true);
+  await about.screenshot({ path: path.join(shots, 'about-foxdown.png'), animations: 'disabled' });
+
+  await desktop.evaluate(({ shell }) => {
+    const open = shell.openExternal;
+    const urls = [];
+    shell.openExternal = async url => { urls.push(url); };
+    globalThis.aboutLinkFixture = { urls, restore: () => { shell.openExternal = open; } };
+  });
+  try {
+    await about.getByRole('link', { name: 'GitHub project', exact: true }).click();
+    await about.getByRole('link', { name: 'Releases', exact: true }).click();
+    await about.evaluate(() => { window.open('https://example.invalid/'); });
+    assert.deepEqual(await desktop.evaluate(() => globalThis.aboutLinkFixture.urls),
+      ['https://github.com/Foxmori-Official/Foxdown', releases]);
+  } finally {
+    await desktop.evaluate(() => {
+      globalThis.aboutLinkFixture.restore();
+      delete globalThis.aboutLinkFixture;
+    });
+  }
+  await about.close();
+  const settingsFile = path.join(data, 'settings.json');
+  const settingsBeforeAbout = await fs.readFile(settingsFile, 'utf8');
+  try {
+    await fs.writeFile(settingsFile, JSON.stringify({ ...JSON.parse(settingsBeforeAbout), locale: 'zh-CN', theme: 'dark' }));
+    const localizedAbout = await openAbout();
+    assert.equal(await localizedAbout.title(), '关于 Foxdown');
+    assert.equal(await localizedAbout.locator('html').getAttribute('data-theme'), 'dark');
+    await localizedAbout.getByRole('button', { name: '完整许可证', exact: true }).waitFor();
+    await localizedAbout.screenshot({ path: path.join(shots, 'about-foxdown-dark.png'), animations: 'disabled' });
+    await localizedAbout.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+    await localizedAbout.screenshot({ path: path.join(shots, 'about-foxdown-zh.png'), animations: 'disabled' });
+    await localizedAbout.close();
+  } finally {
+    await fs.writeFile(settingsFile, settingsBeforeAbout);
+  }
   const packageBin = packaged ? (process.platform === 'darwin'
     ? path.join(path.dirname(path.dirname(packaged)), 'Resources/runtime/bin')
     : path.join(path.dirname(packaged), 'resources/runtime/bin')) : engineDir;
@@ -83,7 +213,7 @@ try {
   const settingsNavigation = app.locator('.side-nav .settings-subnav');
   await settingsNavigation.waitFor();
   const settingsTabs = settingsNavigation.getByRole('tab');
-  assert.equal(await settingsTabs.count(), 6);
+  assert.equal(await settingsTabs.count(), 7);
   assert.equal(await settingsNavigation.getByRole('tab', { selected: true }).count(), 0);
   await settingsNavigation.getByRole('tab', { name: 'General', exact: true }).click();
   await app.getByRole('tabpanel').first().waitFor();
@@ -123,17 +253,21 @@ try {
     has: app.getByRole('switch', { name: 'Open Foxdown at login', exact: true }),
   });
   await loginSwitch.waitFor();
-  assert.equal(await generalPanel.locator('#app-version').innerText(), `v${version}`);
+  assert.equal(await generalPanel.locator('#app-version').count(), 0);
+  assert.equal(await generalPanel.getByRole('button', { name: 'Check for updates', exact: true }).count(), 0);
   const rowOrder = await loginSwitch.evaluate(switchControl => {
     const loginRow = switchControl.closest('.el-form-item');
-    const versionRow = loginRow.nextElementSibling;
     return {
       previousLabel: loginRow.previousElementSibling?.querySelector('.el-form-item__label')?.textContent.trim(),
-      displayVersion: Boolean(versionRow?.querySelector('#app-version')),
-      followedByAdvanced: versionRow?.nextElementSibling?.matches('details.advanced-settings'),
+      followedByAdvanced: loginRow.nextElementSibling?.matches('details.advanced-settings'),
     };
   });
-  assert.deepEqual(rowOrder, { previousLabel: 'Resume interrupted downloads', displayVersion: true, followedByAdvanced: true });
+  assert.deepEqual(rowOrder, { previousLabel: 'Resume interrupted downloads', followedByAdvanced: true });
+  await settingsTabs.first().focus();
+  await app.keyboard.press('End');
+  const updatesPanel = app.getByRole('tabpanel', { name: 'Updates', exact: true });
+  assert.equal(await updatesPanel.locator('#app-version').innerText(), `v${version}`);
+  await app.screenshot({ path: path.join(shots, 'settings-updates.png'), animations: 'disabled' });
   let releaseRequest = 0;
   const localUpdateApi = `${origin}/api/v1/updates`;
   await app.route(localUpdateApi, async route => {
@@ -142,8 +276,8 @@ try {
     await route.fulfill(releaseRequest === 3 ? { status: 503, body: 'unavailable' }
       : { json: releaseRequest === 1 ? releaseFixture(version, false) : releaseFixture(nextVersion, true) });
   });
-  const appCheck = generalPanel.getByRole('button', { name: 'Check for updates', exact: true });
-  const appUpdate = generalPanel.locator('#app-update-status');
+  const appCheck = updatesPanel.getByRole('button', { name: 'Check for updates', exact: true });
+  const appUpdate = updatesPanel.locator('#app-update-status');
   await appCheck.click();
   await appUpdate.filter({ hasText: 'Foxdown is up to date.' }).waitFor();
   await appCheck.click();
@@ -153,7 +287,7 @@ try {
   await appUpdate.filter({ hasText: 'Could not check for updates.' }).waitFor();
   assert.equal(await appUpdate.getByRole('link').count(), 0);
   await app.unroute(localUpdateApi);
-  await settingsTabs.first().focus();
+  await settingsTabs.first().click();
   await app.keyboard.press('ArrowDown');
   assert.equal(await app.getByRole('tab', { name: 'RPC / Remote Access', exact: true }).getAttribute('aria-selected'), 'true');
   await app.keyboard.press('Home');

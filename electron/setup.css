@@ -1,24 +1,5 @@
-:root {
-  color-scheme: light dark;
-  --paper: #faf9f4;
-  --surface: #fffefa;
-  --ink: #293d33;
-  --muted: #596957;
-  --line: #e0e3d6;
-  --accent: #2e5943;
-  --on-accent: #fffefa;
-}
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #1c291f;
-    --surface: #26342a;
-    --ink: #eeeddf;
-    --muted: #b0b9a3;
-    --line: #414f3b;
-    --accent: #adc795;
-    --on-accent: #1c291f;
-  }
-}
+@import './theme.css';
+
 * { box-sizing: border-box; }
 body {
   margin: 0;

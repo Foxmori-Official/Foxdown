@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>About Foxdown</title>
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="about.css">
+  <script src="about.js" defer></script>
+</head>
+<body>
+  <main>
+    <img class="app-icon" src="../web/public/logo.png" width="84" height="84" alt="">
+    <h1>Foxdown</h1>
+    <p id="version" class="version"></p>
+    <p id="description" class="description"></p>
+    <p id="license-label" class="license-label"></p>
+    <nav id="actions" hidden>
+      <a id="project" class="action" target="_blank" rel="noopener noreferrer"></a>
+      <a id="releases" class="action primary" target="_blank" rel="noopener noreferrer"></a>
+      <button id="show-license" class="action" type="button" aria-haspopup="dialog"></button>
+    </nav>
+    <p id="error" role="status" hidden></p>
+  </main>
+  <dialog id="license" aria-labelledby="license-title">
+    <header>
+      <h2 id="license-title"></h2>
+      <button id="close-license" class="action" type="button" autofocus></button>
+    </header>
+    <pre id="license-text" tabindex="0" aria-labelledby="license-title"></pre>
+  </dialog>
+</body>
+</html>

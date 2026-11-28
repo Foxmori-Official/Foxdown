@@ -143,6 +143,7 @@ export default {
     updateAvailable: '发现新版本 v{version}。',
     updateError: '无法检查更新，请稍后重试。',
     groupBasic: '基本',
+    groupUpdates: '版本更新',
     groupBt: 'BT / 做种',
     groupStream: '流媒体（m3u8 / mpd）',
     downloadDir: '下载目录',

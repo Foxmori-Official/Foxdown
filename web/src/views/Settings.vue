@@ -2,7 +2,7 @@
   <div class="settings-view" v-loading="!store.loaded">
     <template v-if="store.loaded">
   
-      <header class="settings-tools">
+      <header v-if="activeGroup !== 'sec-updates' || saveError" class="settings-tools">
         <div class="save-state" role="status" :class="{ 'save-error': saveError }">
           <span>{{ saveError || t(saving ? 'settings.saving' : justSaved ? 'settings.autoSaved' : 'settings.autoSaveHint') }}</span>
           <el-button v-if="saveError" text size="small" @click="persistAll">{{ t('taskrow.retry') }}</el-button>
@@ -102,20 +102,6 @@
 
           <el-form-item v-if="desktop && loginAtStartup !== null" :label="t('settings.desktopStartup')">
             <el-switch v-model="loginAtStartup" @change="setStartup" :loading="savingStartup" />
-          </el-form-item>
-          <el-form-item :label="t('settings.currentVersion')">
-            <div class="app-version-row">
-              <span id="app-version" class="app-version">v{{ appVersion }}</span>
-              <el-button native-type="button" :loading="updateState === 'checking'" @click="checkUpdates">
-                {{ t('settings.checkUpdates') }}
-              </el-button>
-            </div>
-            <p v-if="updateState" id="app-update-status" class="app-update-status" role="status">
-              {{ updateState === 'available' ? t('settings.updateAvailable', { version: update.version })
-                : updateState === 'checking' ? t('settings.updateChecking')
-                : updateState === 'current' ? t('settings.updateCurrent') : t('settings.updateError') }}
-              <a v-if="updateState === 'available'" :href="update.releaseUrl" target="_blank" rel="noopener noreferrer">{{ t('settings.downloadUpdate') }}</a>
-            </p>
           </el-form-item>
 
           <details class="advanced-settings">
@@ -348,6 +334,25 @@
               <span class="hint">{{ t('settings.noProxyHint') }}</span>
             </el-form-item>
           </div>
+        </section>
+        <section v-show="activeGroup === 'sec-updates'" class="group-card" id="sec-updates" role="tabpanel" aria-labelledby="tab-sec-updates">
+          <div class="group-header">
+            <h2 class="group-title">{{ t('settings.groupUpdates') }}</h2>
+          </div>
+          <el-form-item :label="t('settings.currentVersion')">
+            <div class="app-version-row">
+              <span id="app-version" class="app-version">v{{ appVersion }}</span>
+              <el-button native-type="button" :loading="updateState === 'checking'" @click="checkUpdates">
+                {{ t('settings.checkUpdates') }}
+              </el-button>
+            </div>
+            <p v-if="updateState" id="app-update-status" class="app-update-status" role="status">
+              {{ updateState === 'available' ? t('settings.updateAvailable', { version: update.version })
+                : updateState === 'checking' ? t('settings.updateChecking')
+                : updateState === 'current' ? t('settings.updateCurrent') : t('settings.updateError') }}
+              <a v-if="updateState === 'available'" :href="update.releaseUrl" target="_blank" rel="noopener noreferrer">{{ t('settings.downloadUpdate') }}</a>
+            </p>
+          </el-form-item>
         </section>
       </el-form>
 

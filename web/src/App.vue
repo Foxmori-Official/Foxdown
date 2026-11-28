@@ -121,7 +121,8 @@ const settingsGroups = [
   { id: 'sec-stream', label: 'settings.groupStream' },
   { id: 'sec-bt', label: 'settings.groupBt' },
   { id: 'sec-post', label: 'settings.groupPost' },
-  { id: 'sec-proxy', label: 'settings.groupProxy' }
+  { id: 'sec-proxy', label: 'settings.groupProxy' },
+  { id: 'sec-updates', label: 'settings.groupUpdates' }
 ]
 function resetWorkspaceScroll() { mainBody.value?.scrollTo({ top: 0 }) }
 watch(view, value => {
