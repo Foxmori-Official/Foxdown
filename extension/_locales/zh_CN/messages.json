@@ -316,7 +316,10 @@
     "message": "功能"
   },
   "optCaptureMagnet": {
-    "message": "点击页面磁力链接（magnet:）时直接接管"
+    "message": "接管 BT 下载（磁力链接和 .torrent 文件）"
+  },
+  "captureBitTorrent": {
+    "message": "接管 BT 下载"
   },
   "optNotifyComplete": {
     "message": "下载完成 / 失败时显示系统通知"

@@ -278,12 +278,28 @@ const variantPost = { id_str: '456', mediaDetails: [{ type: 'video', video_info:
 assert(T.xPostMedia(variantPost, '456')[0]?.url === direct && T.xPostMedia(variantPost, '789').length === 0,
   '只接受当前帖子返回的有效 X 完整视频地址');
 assert(T.xPostMedia(variantPost, '456', url => url.includes('.m3u8'))[0]?.url === master, '选择格式前应用用户资源过滤规则');
-sandbox.document = { scripts: [{ textContent: 'const video = "https://a.com/from-script.mp4";' }] };
-sandbox.window = { __INITIAL_STATE__: { video: 'https://a.com/from-state.mp4' } };
+sandbox.document = {
+  baseURI: 'https://a.com/player/',
+  scripts: [{ textContent: 'const video = "./from-script.mp4"; const hlsUrl = "../manifest?id=1";' }],
+  querySelectorAll: () => [{ src: 'https://a.com/player/audio', type: 'audio/mp4' }, { src: 'blob:https://a.com/video' }],
+};
+sandbox.window = { __INITIAL_STATE__: { video: '//a.com/from-state.mp4', dashManifestUrl: './manifest?id=2' } };
+sandbox.performance = { getEntriesByType: () => [
+  { name: 'https://a.com/worker-video', initiatorType: 'fetch', contentType: 'video/webm' },
+  { name: 'https://a.com/missing.mp4', initiatorType: 'fetch', contentType: 'video/mp4', responseStatus: 404 },
+  { name: 'https://a.com/fragment', initiatorType: 'fetch', contentType: 'video/mp2t' },
+] };
 sandbox.location = { href: 'https://a.com/page', protocol: 'https:' };
 const scan = T.scanDeepSearch();
-assert(scan.urls.includes('https://a.com/from-script.mp4') && scan.urls.includes('https://a.com/from-state.mp4'), '扫描直接返回内联脚本与播放器全局变量中的媒体');
+assert(scan.urls.includes('https://a.com/player/from-script.mp4') && scan.urls.includes('https://a.com/from-state.mp4'), '按文档基址解析脚本与播放器全局变量中的相对媒体地址');
+assert(!scan.urls.some(url => url.startsWith('blob:') || url.endsWith('/missing.mp4')), '忽略 blob 地址和失败的资源请求');
 assert(scan.href === 'https://a.com/page', '扫描返回来源页面');
+T.addDeepSearchMedia(993, scan.urls, scan.href, scan.types);
+const foundTypes = new Map(T.listPageMedia(993).map(({ url, type }) => [url, type]));
+assert(foundTypes.get('https://a.com/manifest?id=1') === 'HLS' && foundTypes.get('https://a.com/player/manifest?id=2') === 'DASH', '无后缀清单保留 HLS 或 DASH 类型');
+assert(foundTypes.get('https://a.com/player/audio') === 'MP4' && foundTypes.get('https://a.com/worker-video') === 'WEBM', '播放器和当前页面的资源时间记录提供媒体类型');
+assert(!foundTypes.has('https://a.com/fragment'), '无后缀 TS 分片仍被隐藏');
+assert(scan.urls.indexOf('https://a.com/player/from-script.mp4') < scan.urls.indexOf('https://a.com/manifest?id=1'), '内联脚本候选保持发现顺序');
 
 console.log('== 自动下载集成（maybeAutoDownload 防重复）==');
 await chrome.storage.local.set({ autoDownloadSniffed: true, autoDownloadMinSizeMB: 1 });

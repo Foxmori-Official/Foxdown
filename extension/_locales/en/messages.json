@@ -316,7 +316,10 @@
     "message": "Features"
   },
   "optCaptureMagnet": {
-    "message": "Capture magnet links (magnet:) directly when clicked"
+    "message": "Capture BitTorrent downloads (magnet links and .torrent files)"
+  },
+  "captureBitTorrent": {
+    "message": "Capture BitTorrent downloads"
   },
   "optNotifyComplete": {
     "message": "Show a system notification when a download completes / fails"

@@ -34,13 +34,26 @@ function pickDefaultServer(s) {
 }
 
 async function loadCfg() {
-  const s = await readSettings({ enabled: true });
-  $('capture').checked = !!s.enabled;
+  const s = await readSettings({ enabled: true, captureMagnet: true });
+  syncCaptureControls(s.enabled);
+  $('captureBitTorrent').checked = !!s.captureMagnet;
+}
+
+function syncCaptureControls(enabled) {
+  $('capture').checked = enabled !== false;
+  $('captureBitTorrent').disabled = !$('capture').checked;
 }
 
 $('capture').addEventListener('change', async (e) => {
   await writeSettings({ enabled: e.target.checked });
+  syncCaptureControls(e.target.checked);
   chrome.runtime.sendMessage({ type: 'capture-toggled', enabled: e.target.checked }).catch(() => {});
+});
+
+$('captureBitTorrent').addEventListener('change', async (event) => {
+  const checked = event.target.checked;
+  try { await writeSettings({ captureMagnet: checked }); }
+  catch { event.target.checked = !checked; }
 });
 
 let statsInFlight = false;
@@ -548,7 +561,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'session' && mediaTab && changes[MEDIA_SESSION_PREFIX + mediaTab.id]) refreshMedia();
   if (area !== 'local') return;
   if (changes.locale) void applyI18nTexts().then(() => { if (mediaTab) refreshMedia(); });
-  if (changes.enabled) $('capture').checked = changes.enabled.newValue !== false;
+  if (changes.enabled) syncCaptureControls(changes.enabled.newValue);
+  if (changes.captureMagnet) $('captureBitTorrent').checked = changes.captureMagnet.newValue !== false;
   if (changes.sniffEnabled && !new URLSearchParams(location.search).has('mode')) refreshMedia();
 });
 

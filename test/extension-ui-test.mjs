@@ -189,6 +189,7 @@ function makeSandbox({ page, storage = {}, fetchRoutes = {}, messages = [], uiLa
   } else if (page === 'popup') {
     reg('popupVersion', 'span');
     reg('capture', 'input', { type: 'checkbox' }); reg('captureLabel', 'span', { 'data-i18n': 'captureLabel' });
+    reg('captureBitTorrent', 'input', { type: 'checkbox' });
     reg('active', 'span'); reg('waiting', 'span'); reg('speed', 'span'); reg('upspeed', 'span'); reg('state', 'span');
     reg('sniffCapture', 'input', { type: 'checkbox' });
     reg('mediaPage', 'div'); reg('mediaEmpty', 'p');
@@ -513,9 +514,14 @@ console.log('== popup：接管开关与统计渲染 ==');
   assert(t.byId.active.textContent === '3' && t.byId.waiting.textContent === '5', '统计：活动/等待数渲染');
   assert(t.byId.speed.textContent === '250 KB/s' && t.byId.upspeed.textContent === '0 B/s', '统计：速率格式化渲染');
   assert(t.byId.state.textContent.includes('127.0.0.1:16801'), '状态：已连接（含服务器地址）');
+  assert(t.byId.captureBitTorrent.checked && !t.byId.captureBitTorrent.disabled, 'BT 接管默认开启');
+  t.byId.captureBitTorrent.checked = false;
+  await t.byId.captureBitTorrent.dispatch('change', { target: t.byId.captureBitTorrent });
+  assert(t.local.captureMagnet === false && t.byId.capture.checked, '关闭 BT 接管时保留普通下载接管');
   t.byId.capture.checked = false;
   await t.byId.capture.dispatch('change', { target: t.byId.capture });
   assert(t.local.enabled === false, '接管开关 → storage.local.set');
+  assert(t.byId.captureBitTorrent.disabled && t.local.captureMagnet === false, '主开关关闭时保留 BT 偏好');
   assert(t.sent.some(m => m.type === 'capture-toggled' && m.enabled === false), '接管开关 → 通知 background（capture-toggled）');
 }
 

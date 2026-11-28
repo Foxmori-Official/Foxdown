@@ -86,6 +86,49 @@ test('browser filename stays pending until a successful handoff cancels the orig
   assert.equal(b.calls.fetch.length, 1);
 });
 
+test('BitTorrent capture defaults on and can be disabled independently of regular downloads', async () => {
+  const b = backgroundFixture();
+  b.local.askBeforeDownload = false;
+  const paused = [];
+  b.chrome.downloads.pause = async id => { paused.push(id); };
+  const capture = item => new Promise(resolve => b.listeners.download({ totalBytes: 1024, ...item }, resolve));
+  const base = 'https://media.example.invalid/';
+  await capture({ id: 1, url: base + 'archive.torrent' });
+  assert.deepEqual(b.calls.cancel, [1]);
+  b.local.captureMagnet = false;
+  for (const [index, item] of [
+    { url: base + 'archive%2Etorrent?download=1' },
+    { url: base + 'archive.torrent', finalUrl: base + 'redirected-download' },
+    { url: base + 'download?id=1', filename: '/Downloads/Archive.TORRENT' },
+    { url: base + 'download?id=2', mime: 'application/x-bittorrent' },
+  ].entries()) {
+    await capture({ id: 2 + index, ...item });
+  }
+  assert.deepEqual(paused, [1]);
+  assert.equal(b.calls.fetch.length, 1);
+  b.listeners.message({ type: 'MAGNET_DOWNLOAD', url: 'magnet:?xt=urn:btih:foxdown-fixture' }, {}, () => {});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(b.calls.fetch.length, 1);
+  await capture({ id: 6, url: base + 'archive.zip?format=torrent' });
+  assert.deepEqual(b.calls.cancel, [1, 6]);
+  b.local.captureMagnet = true;
+  await capture({ id: 7, url: base + 'archive.torrent' });
+  assert.deepEqual(b.calls.cancel, [1, 6, 7]);
+});
+
+test('disabled BitTorrent capture also prevents automatic downloads of discovered torrents', async () => {
+  const b = backgroundFixture();
+  Object.assign(b.local, { captureMagnet: false, autoDownloadSniffed: true, autoDownloadMinSizeMB: 0 });
+  const source = 'https://media.example.invalid/';
+  const torrent = { url: source + 'download?id=1', size: 1024, contentType: 'application/x-bittorrent' };
+  await b.maybeAutoDownload(torrent);
+  await b.maybeAutoDownload({ url: source + 'video.mp4', size: 1024 });
+  assert.deepEqual(b.calls.fetch.map(([, options]) => JSON.parse(options.body).url), [source + 'video.mp4']);
+  b.local.captureMagnet = true;
+  await b.maybeAutoDownload(torrent);
+  assert.equal(JSON.parse(b.calls.fetch.at(-1)[1].body).url, torrent.url);
+});
+
 test('an already completed download stays in Chrome when it cannot be paused', async () => {
   const b = backgroundFixture();
   b.local.askBeforeDownload = false;
@@ -199,6 +242,37 @@ test('HLS transport chunks are hidden while playlists and named TS attachments k
   response('archive.ts', 'video/mp2t', [{ name: 'Content-Disposition', value: 'attachment; filename="archive.ts"' }]);
   await waitFor(() => b.sniffedMedia.get(1)?.has(base + 'archive.ts'));
   assert.deepEqual(Array.from(b.sniffedMedia.get(1).keys()), ['master.m3u8', 'index-v1-a1.m3u8', 'archive.ts'].map(file => base + file));
+});
+
+test('extensionless playlist hints survive generic responses and route downloads to the stream engine', async () => {
+  const b = backgroundFixture();
+  await b.mediaRestore;
+  const page = 'https://media.example.invalid/watch';
+  const urls = ['https://media.example.invalid/asset?first', 'https://media.example.invalid/asset?second'];
+  const addHint = url => b.addDeepSearchMedia(1, [url], page, { [url]: 'application/dash+xml' });
+  const onResponse = (url, tabId) => {
+    const request = { url, tabId, requestId: url, type: 'media', statusCode: 200, method: 'GET' };
+    b.listeners.sniffHeaders({ ...request, requestHeaders: [{ name: 'Referer', value: page }] });
+    b.listeners.response({ ...request, responseHeaders: [{ name: 'Content-Type', value: 'application/octet-stream' }] });
+  };
+  onResponse(urls[0], 1);
+  await waitFor(() => b.sniffedMedia.get(1)?.has(urls[0]));
+  addHint(urls[0]);
+  addHint(urls[1]);
+  onResponse(urls[1], 1);
+  onResponse('https://media.example.invalid/unattributed', -1);
+  await waitFor(() => b.sniffedMedia.get(1).get(urls[1]).source === 'network');
+  assert.deepEqual([...b.sniffedMedia.keys()], [1]);
+  for (const url of urls) {
+    const saved = b.sniffedMedia.get(1).get(url);
+    assert.equal(saved.type, 'DASH');
+    assert.equal(saved.headers.referer, page);
+  }
+  const result = await new Promise(resolve => b.listeners.message({ type: 'downloadSniffed', tabId: 1, url: urls[0] }, {}, resolve));
+  assert.equal(result.ok, true);
+  const submitted = JSON.parse(b.calls.fetch.at(-1)[1].body);
+  assert.equal(submitted.url, urls[0]);
+  assert.deepEqual(submitted.stream, {});
 });
 
 test('event socket authenticates and stays connected for badges when notifications are disabled', async () => {

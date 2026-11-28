@@ -105,31 +105,52 @@ function shouldAutoDownload(media, cfg, sentSet) {
 // ============================================================
 function scanDeepSearch() {
   try {
-    var MEDIA_RE = /["']((?:https?:)?\/\/[^"'\s<>]+?\.(?:m3u8|mpd|mp4|m4v|m4a|mp3|flv|aac|ogg|webm|mkv|mov|wav|flac)(?:\?[^"'\s<>]*)?)["']/gi;
-    var MEDIA_PATH_RE = /\.(?:m3u8|mpd|mp4|m4v|m4a|mp3|flv|aac|ogg|webm|mkv|mov|wav|flac)(?:[?#]|$)/i;
-    var found = new Set();
-    var remaining = 4000;
-    function add(u) {
-      if (!u || found.size >= 200) return;
-      u = u.replace(/\\/g, '').trim();
-      if (u.indexOf('//') === 0) u = location.protocol + u;
-      if (!/^https?:\/\//i.test(u)) return;
-      found.add(u);
+    const mediaPath = /\.(?:m3u8|mpd|mp4|m4v|m4a|mp3|flv|aac|ogg|webm|mkv|mov|wav|flac)$/i;
+    const mediaUrl = /\b(dashManifestUrl|hlsManifestUrl|dashUrl|hlsUrl)["']?\s*[:=]\s*["']([^"'\s<>{}]+)["']|["']([^"'\s<>{}]+?\.(?:m3u8|mpd|mp4|m4v|m4a|mp3|flv|aac|ogg|webm|mkv|mov|wav|flac)(?:[?#][^"'\s<>{}]*)?)["']/gi;
+    const found = new Map();
+    let remaining = 4000;
+    const base = document.baseURI || location.href;
+    function manifestType(key) {
+      if (/^(?:dashManifestUrl|dashUrl)$/i.test(key)) return 'application/dash+xml';
+      if (/^(?:hlsManifestUrl|hlsUrl)$/i.test(key)) return 'application/vnd.apple.mpegurl';
+      return '';
+    }
+    function mediaHint(value) {
+      const type = (value || '').split(';')[0].trim().toLowerCase();
+      return /^(?:audio\/[\w.+-]+|video\/[\w.+-]+|application\/(?:dash\+xml|(?:x-|vnd\.apple\.)?mpegurl|ogg))$/.test(type)
+        ? type : '';
+    }
+    function add(value, type = '') {
+      value = value?.trim();
+      if (!value || value.length > 8192 || /\s/.test(value)) return;
+      try {
+        const url = new URL(value.replace(/\\\//g, '/'), base);
+        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+            (!type && !mediaPath.test(url.pathname))) return;
+        if (!found.has(url.href)) {
+          if (found.size < 200) found.set(url.href, type);
+        } else if (type && (!found.get(url.href) || found.get(url.href) === 'media')) {
+          found.set(url.href, type);
+        }
+      } catch {}
     }
     function scanText(text) {
       if (!text) return;
-      var m; MEDIA_RE.lastIndex = 0;
-      while (found.size < 200 && (m = MEDIA_RE.exec(text)) !== null) add(m[1] || m[0]);
+      for (const match of text.matchAll(mediaUrl)) {
+        if (found.size >= 200) break;
+        const [, key, manifest, media] = match;
+        add(manifest || media, manifestType(key));
+      }
     }
-    // Media elements and resource timings can still contain a manifest URL
-    // when the player uses a blob: source and loaded its manifest earlier.
-    for (var player of Array.from(document.querySelectorAll?.('video, audio, video source, audio source') || []).slice(0, 200)) {
-      var src = player.currentSrc || player.src;
-      if (MEDIA_PATH_RE.test(src || '')) add(src);
+    // Inspect only the current document, including requests served by its worker.
+    for (const player of Array.from(document.querySelectorAll?.('video, audio, video source, audio source') || []).slice(0, 200)) {
+      add(player.currentSrc || player.src, mediaHint(player.type) || 'media');
     }
     if (typeof performance !== 'undefined') {
-      for (var resource of performance.getEntriesByType('resource').slice(0, 400)) {
-        if (MEDIA_PATH_RE.test(resource.name)) add(resource.name);
+      for (const resource of performance.getEntriesByType('resource').slice(0, 400)) {
+        if (resource.responseStatus >= 400) continue;
+        const fallback = ['video', 'audio'].includes(resource.initiatorType) ? 'media' : '';
+        add(resource.name, mediaHint(resource.contentType) || fallback);
       }
     }
     // 1) 扫描内联脚本文本（cat-catch search.js 同款做法）
@@ -141,23 +162,23 @@ function scanDeepSearch() {
     var GLOBALS = ['__INITIAL_STATE__', '__APOLLO_STATE__', '__NEXT_DATA__', '__NUXT__', '__NUXT_DATA__',
       '__playinfo__', '__PLAYINFO__', 'playerConfig', 'PLAYER_CONFIG', '__PLAYER_CONFIG__',
       'playInfo', 'videoInfo', '__VIDEO_INFO__', 'flashvars', '__INITIAL_DATA__'];
-    function walk(obj, depth) {
+    function walk(obj, depth, key = '') {
       if (!obj || depth > 6) return;
       if (typeof obj === 'string') {
-        if (/^(?:https?:)?\/\//i.test(obj) && MEDIA_PATH_RE.test(obj)) add(obj);
-        else scanText(obj);
+        add(obj, manifestType(key));
+        scanText(obj);
         return;
       }
       if (typeof obj !== 'object') return;
       for (var k in obj) {
         if (--remaining < 0 || found.size >= 200) break;
-        try { walk(obj[k], depth + 1); } catch (e) {}
+        try { walk(obj[k], depth + 1, k); } catch (e) {}
       }
     }
     for (var g = 0; g < GLOBALS.length; g++) {
       try { if (window[GLOBALS[g]]) walk(window[GLOBALS[g]], 0); } catch (e) {}
     }
-    return { urls: Array.from(found), href: location.href };
+    return { urls: [...found.keys()], types: Object.fromEntries(found), href: location.href };
   } catch (e) {
     return { urls: [], href: location.href };
   }

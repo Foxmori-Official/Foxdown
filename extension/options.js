@@ -220,6 +220,10 @@ $('locale').addEventListener('change', async (e) => {
   setStatus(i18n('langApplied'), true);
 });
 
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.captureMagnet) $('captureMagnet').checked = changes.captureMagnet.newValue !== false;
+});
+
 // 启动引导（普通 script 无法顶层 await，包 async IIFE）
 (async () => {
   await applyI18nTexts();

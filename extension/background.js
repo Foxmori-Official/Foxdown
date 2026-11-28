@@ -43,7 +43,7 @@ const DEFAULTS = {
   extList: '',
   minSizeMB: 0,
   captureUnknownSize: true,
-  captureMagnet: true,
+  captureMagnet: true,      // Persisted BitTorrent preference (magnet links and .torrent files)
   notifyComplete: true,
   sniffEnabled: true,       // 网页媒体嗅探总开关
   allowExternalRequest: false, // 第三方扩展下载请求（默认关闭，安全）
@@ -193,6 +193,18 @@ function shouldCapture(c, item, pageHost) {
     if (size <= 0 && !c.captureUnknownSize) return false;
   }
   return true;
+}
+
+function isTorrentDownload(item) {
+  const extension = /\.torrent$/i;
+  const contentType = item.mime || item.contentType || '';
+  if (extension.test(item.filename || '') || /^application\/(?:x-)?bittorrent(?:\s*;|\s*$)/i.test(contentType)) return true;
+  return [item.finalUrl, item.url].some(url => {
+    try {
+      const { pathname } = new URL(url);
+      return extension.test(pathname) || extension.test(decodeURIComponent(pathname));
+    } catch { return false; }
+  });
 }
 
 // ============================================================
@@ -535,14 +547,20 @@ function storeMedia(tabId, entry) {
   const previous = tab.get(key);
   if (previous?.url === entry.url) {
     if (previous.source === 'network') {
-      if (entry.source !== 'ytDlp') return false;
-      const dimensions = previous.dimensions || entry.dimensions;
-      const size = previous.size || entry.size;
-      if (dimensions === previous.dimensions && size === previous.size) return false;
-      entry = { ...previous, dimensions, size };
+      const playlistHint = inferredPlaylist(entry, previous);
+      if (playlistHint) entry = { ...previous, ...playlistHint };
+      else {
+        if (entry.source !== 'ytDlp') return false;
+        const dimensions = previous.dimensions || entry.dimensions;
+        const size = previous.size || entry.size;
+        if (dimensions === previous.dimensions && size === previous.size) return false;
+        entry = { ...previous, dimensions, size };
+      }
     } else if (entry.source === 'network' && previous.source === 'ytDlp') {
       entry = { ...entry, dimensions: previous.dimensions, size: entry.size || previous.size,
         filename: previous.filename, defaultName: previous.defaultName, headers: { ...previous.headers, ...entry.headers } };
+    } else if (entry.source === 'network' && previous.source === 'deepSearch') {
+      entry = { ...entry, ...inferredPlaylist(previous, entry) };
     } else if (entry.source === 'ytDlp' && previous.source === 'deepSearch') {
       entry = { ...entry, filename: previous.filename, defaultName: undefined,
         headers: { ...previous.headers, ...entry.headers } };
@@ -619,6 +637,14 @@ function mediaTypeLabel(ext, contentType) {
   if (ext === 'mpd' || /dash\+xml/i.test(contentType || '')) return 'DASH';
   if (ext) return ext.toUpperCase();
   return 'MEDIA';
+}
+
+function inferredPlaylist(candidate, network) {
+  if (candidate.source === 'deepSearch' && (candidate.type === 'HLS' || candidate.type === 'DASH') &&
+      network.type !== 'HLS' && network.type !== 'DASH' && !MEDIA_CT_RE.test(network.contentType || '')) {
+    return { type: candidate.type, contentType: candidate.contentType, size: 0 };
+  }
+  return null;
 }
 
 // 解析响应头：content-length / content-type / content-range（猫抓 getResponseHeadersValue 同款）
@@ -731,19 +757,22 @@ function sniffFindMedia(details, reqHeaders) {
 // ============================================================
 // 深度搜索仅提供候选链接。未经过网络嗅探的候选项不会触发自动下载。
 // ============================================================
-function addDeepSearchMedia(tabId, urls, pageHref) {
+function addDeepSearchMedia(tabId, urls, pageHref, types = {}) {
   if (!sniffEnabledCache || !Array.isArray(urls)) return 0;
   let added = 0;
   for (const url of urls.slice(0, SNIFF_MAX_PER_TAB)) {
-    if (typeof url !== 'string' || !/^https?:/i.test(url) || isTransportStream(url)) continue;
-    const m = sniffMatch(url, '', 'other');
+    if (typeof url !== 'string') continue;
+    const hint = types?.[url];
+    const contentType = typeof hint === 'string' && MEDIA_CT_RE.test(hint) ? hint : '';
+    if (isTransportStream(url, contentType)) continue;
+    const m = sniffMatch(url, contentType, hint === 'media' ? 'media' : 'other');
     if (!m) continue;
     if (!matchSniffRegexRules(sniffRulesCache, url)) continue;
     const entry = {
       url,
-      type: mediaTypeLabel(m.ext, ''),
+      type: mediaTypeLabel(m.ext, contentType),
       size: 0,
-      contentType: '',
+      contentType,
       filename: mediaFilename(url),
       headers: { referer: pageHref || '' },
       ts: Date.now(),
@@ -764,7 +793,7 @@ function searchTab(tabId) {
     await mediaRestore;
     const [scan] = await chrome.scripting.executeScript({ target: { tabId }, world: 'MAIN', func: scanDeepSearch });
     if (deepSearches.get(tabId) === search && scan?.result) {
-      return addDeepSearchMedia(tabId, scan.result.urls, scan.result.href);
+      return addDeepSearchMedia(tabId, scan.result.urls, scan.result.href, scan.result.types);
     }
     return 0;
   })().finally(() => {
@@ -885,6 +914,7 @@ async function maybeAutoDownload(media) {
   const c = await cfg().catch(() => null);
   const key = mediaKey(media.url);
   if (autoSentSet.has(key) || autoSending.has(key) || !shouldAutoDownload(media, c, autoSentSet)) return;
+  if (!c.captureMagnet && isTorrentDownload(media)) return;
   autoSending.add(key);
   try {
     const headers = sniffHeadersToLines(media.headers);
@@ -942,6 +972,7 @@ async function captureBrowserDownload(item, signal) {
   const c = await cfg();
   if (!c.enabled || signal.aborted) return;
   if (Date.now() < altBypassUntil) { altBypassUntil = 0; return; } // Alt 点击旁路（消费一次）
+  if (!c.captureMagnet && isTorrentDownload(item)) return;
   if (!shouldCapture(c, item, hostOf(item.referrer))) return;
 
   try { await chrome.downloads.pause(item.id); } catch { return; }
