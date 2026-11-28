@@ -1,6 +1,6 @@
 {
   "name": "foxdown",
-  "version": "0.0.5",
+  "version": "0.0.7",
   "private": true,
   "description": "Foxdown - unified download manager: aria2 engine + HLS/DASH stream engine + browser capture",
   "main": "electron/main.cjs",
@@ -93,7 +93,10 @@
       "perMachine": false,
       "createDesktopShortcut": false,
       "displayLanguageSelector": false,
-      "installerLanguages": ["en_US", "zh_CN"],
+      "installerLanguages": [
+        "en_US",
+        "zh_CN"
+      ],
       "include": "installer/windows/options.nsh",
       "shortcutName": "Foxdown"
     },
@@ -133,8 +136,17 @@
       "iconTextSize": 13,
       "writeUpdateInfo": false,
       "contents": [
-        { "x": 161, "y": 209, "type": "file" },
-        { "x": 439, "y": 209, "type": "link", "path": "/Applications" }
+        {
+          "x": 161,
+          "y": 209,
+          "type": "file"
+        },
+        {
+          "x": 439,
+          "y": 209,
+          "type": "link",
+          "path": "/Applications"
+        }
       ]
     }
   },
