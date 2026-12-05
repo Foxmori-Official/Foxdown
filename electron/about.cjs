@@ -19,8 +19,7 @@ function createAboutCommand({ dataDir, logo, root }) {
   ipcMain.on('about-ready', event => {
     if (isAboutSender(event) && !window.isVisible()) window.show();
   });
-  ipcMain.handle('about-information', async event => {
-    if (!isAboutSender(event)) throw new Error('Unexpected about window');
+  async function getInformation() {
     const [settings, license] = await Promise.all([
       fs.readFile(path.join(dataDir, 'settings.json'), 'utf8').then(JSON.parse).catch(() => null),
       fs.readFile(path.join(root, 'LICENSE'), 'utf8').catch(() => ''),
@@ -33,7 +32,7 @@ function createAboutCommand({ dataDir, logo, root }) {
       theme: theme === 'light' || theme === 'dark' ? theme : 'auto',
       projectUrl, releasesUrl,
     };
-  });
+  }
 
   return function showAbout() {
     if (window && !window.isDestroyed()) {
@@ -57,8 +56,13 @@ function createAboutCommand({ dataDir, logo, root }) {
       if (url === projectUrl || url === releasesUrl) void shell.openExternal(url).catch(console.error);
       return { action: 'deny' };
     });
-    panel.once('closed', () => { window = null; });
-    void panel.loadFile(aboutFile).catch(error => {
+    panel.once('closed', () => {
+      if (window === panel) window = null;
+    });
+    // Send initialization after the newly opened document and its preload are ready.
+    void Promise.all([panel.loadFile(aboutFile), getInformation()]).then(([, info]) => {
+      if (window === panel && !panel.isDestroyed()) panel.webContents.send('about-information', info);
+    }).catch(error => {
       console.error('Could not open About Foxdown:', error.message);
       if (!panel.isDestroyed()) panel.close();
     });

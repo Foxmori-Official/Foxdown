@@ -1,6 +1,8 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('foxdownAbout', {
-  getInformation: () => ipcRenderer.invoke('about-information'),
+  onInformation: callback => {
+    ipcRenderer.once('about-information', (_event, info) => callback(info));
+  },
   ready: () => ipcRenderer.send('about-ready'),
 });

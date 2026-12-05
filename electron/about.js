@@ -30,9 +30,8 @@ const licenseDialog = byId('license');
 byId('show-license').addEventListener('click', () => licenseDialog.showModal());
 byId('close-license').addEventListener('click', () => licenseDialog.close());
 
-void (async () => {
+window.foxdownAbout.onInformation(async info => {
   try {
-    const info = await window.foxdownAbout.getInformation();
     const copy = labels[info.locale] || labels.en;
     document.documentElement.lang = info.locale;
     document.documentElement.dataset.theme = info.theme;
@@ -57,4 +56,4 @@ void (async () => {
     await document.querySelector('.app-icon').decode().catch(() => {});
     window.foxdownAbout.ready();
   }
-})();
+});

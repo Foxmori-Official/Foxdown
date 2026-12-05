@@ -141,7 +141,18 @@ try {
     const opened = desktop.waitForEvent('window');
     await clickAbout();
     const page = await opened;
-    await page.locator('#actions').waitFor();
+    page.on('pageerror', error => console.error('About Foxdown:', error.message));
+    await page.locator('#actions:not([hidden]), #error:not([hidden])').waitFor();
+    assert.equal(await page.locator('#error').isVisible(), false, await page.locator('#error').textContent());
+    const panel = await desktop.browserWindow(page);
+    const nativeVisible = await panel.evaluate(async window => {
+      for (let attempt = 0; attempt < 40 && !window.isVisible(); attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      return window.isVisible();
+    });
+    await panel.dispose();
+    assert.equal(nativeVisible, true, 'The native About window must be visible');
     return page;
   }
   const about = await openAbout();
