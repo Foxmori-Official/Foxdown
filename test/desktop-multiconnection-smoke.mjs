@@ -18,7 +18,10 @@ const bin = path.join(root, 'bin', (process.platform === 'darwin' ? 'mac' : 'win
 const total = 512 * 1024 * 1024;
 const block = randomBytes(1024 * 1024);
 const ranges = [];
-let concurrent = 0, peakRequests = 0;
+const connections = 16;
+const responses = new Set();
+let peakRequests = 0;
+let dropScheduled = false, droppedAt = 0, refused = 0, restored = false;
 let backend, fixture;
 
 async function listen(server) {
@@ -40,6 +43,11 @@ async function sha256(file) {
 
 try {
   fixture = http.createServer(async (request, response) => {
+    if (request.method === 'GET' && droppedAt && Date.now() - droppedAt < 4000) {
+      refused++;
+      response.writeHead(429, { 'Content-Length': 0, Connection: 'close' }).end();
+      return;
+    }
     const match = request.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
     const start = match ? Number(match[1]) : 0;
     const end = match?.[2] ? Number(match[2]) : total - 1;
@@ -51,11 +59,25 @@ try {
     });
     if (request.method === 'HEAD') return response.end();
     ranges.push({ start, end, status: match ? 206 : 200 });
-    concurrent++;
-    peakRequests = Math.max(peakRequests, concurrent);
-    response.once('close', () => { concurrent--; });
+    responses.add(response);
+    peakRequests = Math.max(peakRequests, responses.size);
+    response.once('close', () => responses.delete(response));
+    if (!dropScheduled && responses.size === connections) {
+      dropScheduled = true;
+      setTimeout(() => {
+        const active = [...responses];
+        if (active.length !== connections) return;
+        droppedAt = Date.now();
+        for (const item of active.slice(0, connections - 4)) item.destroy();
+      }, 2300).unref();
+    }
+    const startedAfterDrop = droppedAt > 0;
     try {
       for (let offset = start; offset <= end && !response.destroyed;) {
+        if (droppedAt && !restored && !startedAfterDrop) {
+          await delay(25);
+          continue;
+        }
         const size = Math.min(64 * 1024, end - offset + 1, block.length - offset % block.length);
         if (!response.write(block.subarray(offset % block.length, offset % block.length + size))) {
           await new Promise(resolve => {
@@ -82,7 +104,7 @@ try {
   const data = path.join(temp, 'data');
   await fs.mkdir(data);
   await fs.writeFile(path.join(data, 'settings.json'), JSON.stringify({
-    rpcPort, maxConnectionPerServer: 8, split: 8, minSplitSize: '1M',
+    rpcPort, maxConnectionPerServer: connections, split: connections, minSplitSize: '1M',
     maxOverallDownloadLimit: 16 * 1024 * 1024,
     btTrackerAutoUpdate: false, enableDht: false, btEnableLpd: false,
   }));
@@ -107,15 +129,24 @@ try {
     return result;
   }
   async function run(url, name, expectedSize, expectedHash, pause = false) {
-    const created = await api('/tasks', { url, options: { out: name, split: 8, maxConnectionPerServer: 8 } });
+    const limit = pause ? connections : 8;
+    const created = await api('/tasks', { url, options: { out: name, split: limit, maxConnectionPerServer: limit } });
     let maxConnections = 0, resumed = false;
+    let degradedConnections;
     const began = Date.now();
     for (;;) {
       const task = await api('/tasks/aria2/' + created.id);
+      assert.equal(task.id, created.id);
       maxConnections = Math.max(maxConnections, task.connections);
       assert.notEqual(task.status, 'error', JSON.stringify(task));
       assert.ok(Date.now() - began < 240000, 'Large-file test timed out');
-      if (pause && !resumed && task.completedLength >= 32 * 1024 * 1024) {
+      if (pause && droppedAt && !restored && task.connections <= 4) degradedConnections = task.connections;
+      if (pause && degradedConnections !== undefined && task.connections === connections) restored = true;
+      if (pause && droppedAt && !restored) {
+        assert.ok(Date.now() - droppedAt < 20000, 'The same HTTP task must replenish the dropped connections');
+      }
+      if (pause && restored && !resumed && task.completedLength >= 32 * 1024 * 1024) {
+        assert.equal(task.canReconnect, true);
         await api('/tasks/aria2/' + created.id + '/action', { action: 'pause' });
         for (let attempt = 0; ; attempt++) {
           const state = await api('/tasks/aria2/' + created.id);
@@ -123,6 +154,7 @@ try {
           assert.ok(attempt < 50);
           await delay(100);
         }
+        assert.deepEqual(await api('/tasks/aria2/' + created.id + '/action', { action: 'reconnect' }), { queued: 0 });
         await api('/tasks/aria2/' + created.id + '/action', { action: 'resume' });
         resumed = true;
       }
@@ -136,12 +168,14 @@ try {
     assert.equal(hash, expectedHash);
     assert.ok(maxConnections > 1, 'The real engine must use simultaneous connections');
     const result = { url, bytes, sha256: hash, maxConnections, pauseResume: resumed, seconds: (Date.now() - began) / 1000 };
+    if (pause) result.recovery = { degradedConnections, restored, refusedRequests: refused };
     console.log(JSON.stringify(result));
     return result;
   }
   const expected = createHash('sha256');
   for (let i = 0; i < total / block.length; i++) expected.update(block);
   const local = await run(fixtureOrigin + '/512MiB.bin', '512MiB.bin', total, expected.digest('hex'), true);
+  assert.ok(droppedAt && refused && restored, 'The fixture must exercise server refusal and connection recovery');
   assert.ok(peakRequests > 1);
   assert.ok(ranges.some(range => range.start > 0 && range.status === 206));
   Object.assign(local, { rangeRequests: ranges.length, peakRequests, ranges });
@@ -154,13 +188,13 @@ try {
   const metadata = await fetch(origin + fileName, { method: 'HEAD' });
   assert.ok(metadata.ok && metadata.headers.get('accept-ranges') === 'bytes');
   const external = await run(origin + fileName, fileName, Number(metadata.headers.get('content-length')), officialHash);
-  const report = { platform: process.platform + '/' + process.arch, node: process.version, configuredConnections: 8,
+  const report = { platform: process.platform + '/' + process.arch, node: process.version, configuredConnections: connections,
     local, external, finishedAt: new Date().toISOString() };
   if (process.env.FOXDOWN_DOWNLOAD_REPORT) {
     await fs.mkdir(path.dirname(process.env.FOXDOWN_DOWNLOAD_REPORT), { recursive: true });
     await fs.writeFile(process.env.FOXDOWN_DOWNLOAD_REPORT, JSON.stringify(report, null, 2));
   }
-  console.log('Large-file verification passed: parallel HTTP ranges, pause/resume and both SHA-256 checks.');
+  console.log('Large-file verification passed: parallel HTTP ranges, connection recovery, pause/resume and both SHA-256 checks.');
 } finally {
   if (backend?.connected) {
     backend.send({ type: 'shutdown' }, () => {});

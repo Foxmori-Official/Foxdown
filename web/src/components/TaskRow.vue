@@ -44,6 +44,9 @@
     </div>
 
     <div class="task-actions">
+      <el-button v-if="task.canReconnect" size="small" :loading="reconnecting" @click="doReconnect">
+        {{ t('taskrow.reconnect') }}
+      </el-button>
       <el-tooltip v-if="canPause" :content="t('taskrow.pause')" placement="top">
         <el-button circle size="small" :aria-label="t('taskrow.pause')" @click="doAction('pause')">
           <el-icon><VideoPause /></el-icon>
@@ -90,7 +93,7 @@ import 'element-plus/es/components/progress/style/css'
 import 'element-plus/es/components/tag/style/css'
 import 'element-plus/es/components/tooltip/style/css'
 
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useTasksStore } from '../stores/tasks'
@@ -147,6 +150,7 @@ const statusTagType = computed(() => STATUS_TAG_TYPE[props.task.status] || 'info
 const canPause = computed(() => ACTIVE_STATUSES.includes(props.task.status))
 const canResume = computed(() => props.task.status === 'paused')
 const canRetry = computed(() => ['error', 'removed', 'cancelled'].includes(props.task.status))
+const reconnecting = ref(false)
 
 async function doAction(action) {
   try {
@@ -155,6 +159,19 @@ async function doAction(action) {
     else if (action === 'retry') await store.retryTask(props.task)
   } catch (e) {
     ElMessage.error(t('taskrow.actionFailed', { msg: e.message }))
+  }
+}
+
+async function doReconnect() {
+  reconnecting.value = true
+  try {
+    const { queued } = await store.reconnectTask(props.task)
+    if (queued > 0) ElMessage.info(t('taskrow.reconnectQueued', { n: queued }))
+    else ElMessage.info(t('taskrow.reconnectIdle'))
+  } catch (e) {
+    ElMessage.error(t('taskrow.actionFailed', { msg: e.message }))
+  } finally {
+    reconnecting.value = false
   }
 }
 

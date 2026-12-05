@@ -57,7 +57,7 @@ node cli/foxdown.mjs add "https://example.com/file.zip"
 | POST | `/api/v1/tasks` | 创建任务，见下 |
 | GET | `/api/v1/tasks` | 可通过 `status`（`all`、`active`、`waiting`、`stopped`）和 `search`（关键词）筛选，返回 `{tasks: Task[]}`。 |
 | GET | `/api/v1/tasks/:engine/:id` | 单个任务详情 |
-| POST | `/api/v1/tasks/:engine/:id/action` | `action` 可取 `pause`、`resume`、`retry` 或 `delete`。删除时可传布尔值 `deleteFiles`，成功时返回 `{ok}`。 |
+| POST | `/api/v1/tasks/:engine/:id/action` | `action` 可取 `pause`、`resume`、`reconnect`、`retry` 或 `delete`。`reconnect` 为进行中的单链接 HTTP(S) 下载补建连接，保留已下载进度并返回 `{queued}`。`queued` 是提交给引擎的补连请求数。删除时可传布尔值 `deleteFiles`，成功时返回 `{ok}`。 |
 | POST | `/api/v1/tasks/pause-all` / `resume-all` | 全局控制 |
 | POST | `/api/v1/tasks/clear-completed` | 清空已完成任务记录，保留磁盘文件。返回 `{removed, failed}` |
 | GET | `/api/v1/stats` | `{downloadSpeed, uploadSpeed, numActive, numWaiting, numStopped}` |

@@ -11,6 +11,7 @@ import { probeUrl } from './probe.js';
 import { normalizeVideoUrl, resolvePageVideos, resolveXVideos } from '../media/yt-dlp.js';
 import { validateSettingsPatch } from '../settings.js';
 import { isWithinDirectory } from '../util/paths.js';
+import { HttpConnectionRecovery, reconnectSource } from '../aria2/connection-recovery.js';
 import { checkReleaseUpdate } from '../../../extension/release-updates.mjs';
 
 const ARIA2_KEYS = [
@@ -83,6 +84,7 @@ function mapAria2Task(t, meta = {}) {
     downloadSpeed: Number(t.downloadSpeed || 0),
     uploadSpeed: Number(t.uploadSpeed || 0),
     connections: Number(t.connections || 0),
+    canReconnect: !isBt && (!meta.kind || meta.kind === 'file') && Boolean(reconnectSource(t)),
     numSeeders: Number(t.numSeeders || 0),
     dir: t.dir,
     infoHash: t.infoHash || '',
@@ -119,6 +121,7 @@ export class ApiServer {
     this.scheduler = scheduler;
     this.hooks = hooks;
     this.speedHistory = speedHistory;
+    this.connectionRecovery = new HttpConnectionRecovery(rpc);
     this.app = express();
     this._setupMiddleware();
     this.app.use(express.json({ limit: '64mb' }));
@@ -237,6 +240,10 @@ export class ApiServer {
       switch (action) {
         case 'pause': await this.rpc.pause(id); break;
         case 'resume': await this.rpc.unpause(id); break;
+        case 'reconnect': {
+          const kind = this.store.getMeta(id)?.kind || 'file';
+          return { queued: kind === 'file' ? await this.connectionRecovery.reconnect(id) : 0 };
+        }
         case 'retry': {
           const t = await this.rpc.tellStatus(id);
           const uris = t.files?.[0]?.uris?.map(u => u.uri) || [];
@@ -701,6 +708,7 @@ export class ApiServer {
         if (this.speedHistory || wss.clients.size) {
           const all = await this._listMergedTasks('all');
           this.speedHistory?.accumulate(all);
+          void this.connectionRecovery.observe(all).catch(() => {});
           if (wss.clients.size) await this.pushState(all, gs);
         }
       } catch {}

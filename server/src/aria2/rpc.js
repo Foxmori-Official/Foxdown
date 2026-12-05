@@ -108,6 +108,7 @@ export class Aria2Rpc extends EventEmitter {
   changeOption(gid, opts) { return this.call('changeOption', gid, opts); }
   getGlobalOption() { return this.call('getGlobalOption'); }
   changeGlobalOption(opts) { return this.call('changeGlobalOption', opts); }
+  changeUri(gid, fileIndex, remove, add) { return this.call('changeUri', gid, fileIndex, remove, add); }
   removeDownloadResult(gid) { return this.call('removeDownloadResult', gid); }
   purgeDownloadResult() { return this.call('purgeDownloadResult'); }
   getFiles(gid) { return this.call('getFiles', gid); }

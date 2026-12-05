@@ -126,6 +126,9 @@ export const useTasksStore = defineStore('tasks', {
     async retryTask(task) {
       await api.taskAction(task.engine, task.id, 'retry')
     },
+    async reconnectTask(task) {
+      return api.taskAction(task.engine, task.id, 'reconnect')
+    },
     async deleteTask(task, deleteFiles = false) {
       await api.taskAction(task.engine, task.id, 'delete', deleteFiles)
     },
