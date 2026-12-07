@@ -79,7 +79,7 @@ export default {
     pause: '暂停',
     resume: '继续',
     retry: '重试',
-    reconnect: '补充连接',
+    reconnect: '补充连接数',
     reconnectQueued: '正在尝试补充 {n} 条连接',
     reconnectIdle: '当前没有可补充的连接',
     reveal: '打开所在目录',

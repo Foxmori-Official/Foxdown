@@ -2,15 +2,15 @@
   <div class="tasks-view">
     <dl class="stats" :class="{ idle: !store.stats.numActive }">
       <div class="stat">
-        <dt><el-icon><Download /></el-icon>{{ t('tasks.downloadSpeed') }}</dt>
+        <dt><img class="stat-icon" src="/fox-icons/send.webp" alt="" width="20" height="20" />{{ t('tasks.downloadSpeed') }}</dt>
         <dd>{{ formatSpeed(store.stats.downloadSpeed) }}</dd>
       </div>
       <div class="stat">
-        <dt><el-icon><Upload /></el-icon>{{ t('tasks.uploadSpeed') }}</dt>
+        <dt><img class="stat-icon" src="/fox-icons/upload.webp" alt="" width="20" height="20" />{{ t('tasks.uploadSpeed') }}</dt>
         <dd>{{ formatSpeed(store.stats.uploadSpeed) }}</dd>
       </div>
       <div class="stat">
-        <dt>{{ t('tasks.activeCount') }}</dt>
+        <dt><img class="stat-icon" src="/fox-icons/status.webp" alt="" width="20" height="20" />{{ t('tasks.activeCount') }}</dt>
         <dd>{{ store.stats.numActive || 0 }}</dd>
       </div>
     </dl>
@@ -53,7 +53,7 @@
     </div>
     <div v-else class="empty-state">
       <div class="empty-icon">
-        <el-icon :size="28"><Download /></el-icon>
+        <img src="/fox-icons/capture.webp" alt="" width="52" height="52" />
       </div>
       <h2 class="empty-title">{{ emptyText }}</h2>
       <p class="empty-hint">{{ t('tasks.emptyHint') }}</p>
@@ -177,6 +177,7 @@ async function onClearCompleted() {
 }
 
 .stat + .stat { border-left: 1px solid var(--kd-summary-line); }
+.stat-icon { flex: none; object-fit: contain; }
 
 .stat dt {
   display: flex;
@@ -250,12 +251,7 @@ async function onClearCompleted() {
   place-items: center;
   width: 54px;
   height: 54px;
-  margin: 10px 0 24px;
-  border: 1px solid var(--kd-primary-border);
-  border-radius: 16px;
-  background: var(--kd-primary-soft);
-  color: var(--kd-primary);
-  box-shadow: 0 0 0 9px var(--kd-secondary-bg);
+  margin: 10px 0 14px;
 }
 
 .empty-title {

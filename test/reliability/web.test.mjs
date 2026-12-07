@@ -8,7 +8,7 @@ const { baseParse } = require('@vue/compiler-dom');
 const { parse: parseJs } = require('@babel/parser');
 const read = file => fs.readFileSync(new URL('../../' + file, import.meta.url), 'utf8');
 
-test('all template icons and dynamic navigation icons remain registered after tree-shaking', () => {
+test('template icons are registered and original navigation artwork is bundled', () => {
   const main = parseJs(read('web/src/main.js'), { sourceType: 'module' });
   const iconsImport = main.program.body.find(node => node.type === 'ImportDeclaration' && node.source.value === '@element-plus/icons-vue');
   assert.ok(iconsImport);
@@ -34,8 +34,11 @@ test('all template icons and dynamic navigation icons remain registered after tr
     };
     visit(baseParse(descriptor.template.content));
   }
-  for (const [, icon] of read('web/src/App.vue').matchAll(/icon:\s*'([^']+)'/g)) {
-    assert.ok(registered.has(icon), `dynamic navigation icon ${icon} is missing`);
+  const navigationArt = [...read('web/src/App.vue').matchAll(/\/fox-icons\/([a-z-]+\.webp)/g)];
+  assert.equal(navigationArt.length, 12);
+  for (const [, icon] of navigationArt) {
+    const file = fs.readFileSync(new URL('../../web/public/fox-icons/' + icon, import.meta.url));
+    assert.equal(file.toString('ascii', 8, 12), 'WEBP', `invalid navigation artwork: ${icon}`);
   }
 });
 

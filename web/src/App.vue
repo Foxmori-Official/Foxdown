@@ -20,7 +20,7 @@
           @click="view = item.key"
           @keydown="item.key === 'settings' && onSettingsButtonKeydown($event)"
         >
-          <el-icon :size="18"><component :is="item.icon" /></el-icon>
+          <img class="nav-icon" :src="item.art" alt="" width="28" height="28" />
           <span class="nav-label">{{ item.label }}</span>
         </button>
         <div v-if="item.key === 'settings'" class="settings-subnav" role="tablist" aria-orientation="vertical"
@@ -28,11 +28,14 @@
           <button v-for="group in settingsGroups" :key="group.id" type="button" role="tab"
             :id="'tab-' + group.id" class="settings-subitem" :aria-controls="group.id"
             :aria-selected="view === 'settings' && activeSettingsGroup === group.id" :tabindex="activeSettingsGroup === group.id ? 0 : -1"
-            @click="selectSettingsGroup(group.id)">{{ t(group.label) }}</button>
+            @click="selectSettingsGroup(group.id)">
+            <img class="group-icon" :src="group.art" alt="" width="24" height="24" />
+            <span>{{ t(group.label) }}</span>
+          </button>
         </div>
         </template>
         <a class="nav-item" href="https://github.com/Foxmori-Official/Foxdown#browser-extension" target="_blank" rel="noopener noreferrer">
-          <el-icon :size="18" aria-hidden="true"><Document /></el-icon>
+          <img class="nav-icon" src="/fox-icons/guide.webp" alt="" width="28" height="28" />
           <span class="nav-label">{{ t('common.navExtensionGuide') }}</span>
           <span aria-hidden="true">↗</span>
         </a>
@@ -41,10 +44,8 @@
         <a class="nav-brand" href="https://foxmori.com" target="_blank" rel="noopener">Foxmori <span aria-hidden="true">↗</span></a>
         <el-tooltip :content="isDark ? t('common.toLight') : t('common.toDark')" placement="top">
           <button type="button" class="nav-item theme-toggle" :aria-label="isDark ? t('common.toLight') : t('common.toDark')" @click="toggleTheme">
-            <el-icon :size="18">
-              <Sunny v-if="isDark" />
-              <Moon v-else />
-            </el-icon>
+            <img class="group-icon" :src="isDark ? '/fox-icons/sun.webp' : '/fox-icons/moon.webp'"
+              alt="" width="24" height="24" />
           </button>
         </el-tooltip>
       </div>
@@ -89,9 +90,8 @@
 </template>
 
 <script setup>
-import { ElConfigProvider, ElIcon, ElTooltip } from 'element-plus'
+import { ElConfigProvider, ElTooltip } from 'element-plus'
 import 'element-plus/es/components/config-provider/style/css'
-import 'element-plus/es/components/icon/style/css'
 import 'element-plus/es/components/tooltip/style/css'
 
 import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue'
@@ -107,8 +107,8 @@ import { version as appVersion } from '../package.json'
 const { t, locale } = useI18n()
 
 const navItems = computed(() => [
-  { key: 'tasks', label: t('common.navTasks'), icon: 'Download' },
-  { key: 'settings', label: t('common.navSettings'), icon: 'Setting' }
+  { key: 'tasks', label: t('common.navTasks'), art: '/fox-icons/capture.webp' },
+  { key: 'settings', label: t('common.navSettings'), art: '/fox-icons/general.webp' }
 ])
 
 const view = ref('tasks')
@@ -116,13 +116,13 @@ const settingsVisited = ref(false)
 const activeSettingsGroup = ref('sec-basic')
 const mainBody = ref(null)
 const settingsGroups = [
-  { id: 'sec-basic', label: 'settings.groupBasic' },
-  { id: 'sec-rpc', label: 'settings.groupRpc' },
-  { id: 'sec-stream', label: 'settings.groupStream' },
-  { id: 'sec-bt', label: 'settings.groupBt' },
-  { id: 'sec-post', label: 'settings.groupPost' },
-  { id: 'sec-proxy', label: 'settings.groupProxy' },
-  { id: 'sec-updates', label: 'settings.groupUpdates' }
+  { id: 'sec-basic', label: 'settings.groupBasic', art: '/fox-icons/general.webp' },
+  { id: 'sec-rpc', label: 'settings.groupRpc', art: '/fox-icons/service.webp' },
+  { id: 'sec-stream', label: 'settings.groupStream', art: '/fox-icons/stream.webp' },
+  { id: 'sec-bt', label: 'settings.groupBt', art: '/fox-icons/peers.webp' },
+  { id: 'sec-post', label: 'settings.groupPost', art: '/fox-icons/process.webp' },
+  { id: 'sec-proxy', label: 'settings.groupProxy', art: '/fox-icons/proxy.webp' },
+  { id: 'sec-updates', label: 'settings.groupUpdates', art: '/fox-icons/update.webp' }
 ]
 function resetWorkspaceScroll() { mainBody.value?.scrollTo({ top: 0 }) }
 watch(view, value => {
@@ -238,22 +238,22 @@ watch(
 }
 
 .side-nav {
-  width: 232px;
+  width: clamp(188px, 20vw, 244px);
   min-height: 0;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 18px;
   background: var(--kd-nav-bg);
   border-right: 1px solid var(--kd-border);
-  padding: 24px 14px 16px;
+  padding: 22px 15px 14px;
 }
 
 .nav-logo {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 8px 16px;
+  padding: 0 8px 15px;
   border-bottom: 1px solid var(--kd-border);
 }
 
@@ -269,14 +269,13 @@ watch(
   font-weight: 800;
   line-height: 1.05;
   letter-spacing: -0.035em;
+  font-family: 'Yuanti SC', ui-rounded, var(--kd-font);
 }
 
 .nav-identity span {
   display: block;
   margin-top: 4px;
   font: 10px var(--kd-mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
   color: var(--kd-text-tertiary);
 }
 
@@ -295,8 +294,8 @@ watch(
   background: transparent;
   font: inherit;
   text-align: start;
-  padding: 10px 12px;
-  border-radius: var(--kd-radius-ctrl);
+  padding: 8px 9px;
+  border-radius: 12px;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -316,19 +315,22 @@ watch(
   font-weight: 650;
 }
 
-.nav-label { flex: 1; }
+.nav-label { flex: 1; overflow-wrap: anywhere; }
+.nav-icon, .group-icon { display: block; flex: none; object-fit: contain; }
 .settings-subnav {
   display: grid;
-  gap: 4px;
-  margin: 0 0 8px 20px;
-  padding-left: 10px;
-  border-left: 1px solid var(--kd-border);
+  gap: 2px;
+  margin: 0 0 8px 12px;
+  padding-left: 7px;
 }
 .settings-subitem {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   min-width: 0;
   border: 0;
   border-radius: var(--kd-radius-ctrl);
-  padding: 9px 10px;
+  padding: 6px 8px;
   background: transparent;
   color: var(--kd-text-secondary);
   font: inherit;
@@ -339,7 +341,7 @@ watch(
   cursor: pointer;
 }
 .settings-subitem:hover { background: var(--kd-hover-bg); color: var(--kd-text-primary); }
-.settings-subitem[aria-selected="true"] { background: var(--kd-primary); color: var(--kd-on-primary); font-weight: 600; }
+.settings-subitem[aria-selected="true"] { background: var(--kd-primary-soft); color: var(--kd-primary); font-weight: 650; }
 
 .nav-footer {
   margin-top: auto;
@@ -374,7 +376,7 @@ watch(
   flex-shrink: 0;
   width: min(100%, 1200px);
   margin-inline: auto;
-  padding: 30px var(--workspace-padding) 18px;
+  padding: 30px var(--workspace-padding) 21px;
 }
 
 .app-title {
@@ -465,5 +467,16 @@ watch(
 }
 .connection-notice p { margin: 0; }
 .connection-notice button { color: inherit; background: var(--kd-card-bg); cursor: pointer; }
+
+@media (max-width: 640px) {
+  .side-nav { width: 138px; padding: 16px 8px 10px; gap: 13px; }
+  .nav-logo { padding-inline: 3px; gap: 6px; }
+  .nav-logo-img { width: 28px; height: 28px; }
+  .nav-identity strong { font-size: 18px; }
+  .nav-item { gap: 5px; padding-inline: 5px; }
+  .settings-subnav { margin-inline-start: 5px; padding-left: 0; }
+  .settings-subitem { padding-inline: 4px; gap: 4px; }
+  .main-area { --workspace-padding: 12px; }
+}
 
 </style>

@@ -1,12 +1,6 @@
 <template>
   <div class="task-row">
-    <div class="task-icon" :class="task.kind">
-      <el-icon :size="20">
-        <Folder v-if="task.kind === 'torrent'" />
-        <VideoPlay v-else-if="task.kind === 'stream'" />
-        <Document v-else />
-      </el-icon>
-    </div>
+    <img class="task-icon" :src="taskArt[task.kind] || taskArt.file" alt="" width="38" height="38" />
 
     <div class="task-main">
       <div class="task-title-row">
@@ -115,6 +109,11 @@ const props = defineProps({
 })
 
 const store = useTasksStore()
+const taskArt = {
+  file: '/fox-icons/file.webp',
+  torrent: '/fox-icons/peers.webp',
+  stream: '/fox-icons/stream.webp'
+}
 
 const percent = computed(() => Math.min(100, Math.round(taskPercent(props.task) * 10) / 10))
 const speed = computed(() => taskSpeed(props.task))
@@ -223,19 +222,9 @@ async function onDeleteCommand(cmd) {
 }
 
 .task-icon {
-  width: 38px;
-  height: 38px;
   flex-shrink: 0;
-  border-radius: var(--kd-radius-icon);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--kd-primary);
-  background: var(--kd-primary-soft);
+  object-fit: contain;
 }
-
-.task-icon.torrent { color: var(--kd-success); background: var(--kd-success-soft); }
-.task-icon.stream { color: var(--kd-warning); background: var(--kd-warning-soft); }
 
 .task-main {
   flex: 1;

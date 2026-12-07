@@ -5,8 +5,8 @@ import 'element-plus/es/components/loading/style/css'
 import 'element-plus/es/components/message/style/css'
 import 'element-plus/es/components/message-box/style/css'
 import 'element-plus/theme-chalk/dark/css-vars.css'
-import { Download, Upload, Plus, VideoPause, VideoPlay, RefreshRight, FolderOpened, Delete, Folder, Close, CircleCheckFilled, Setting, Sunny, Moon, Document, VideoCamera, Link } from '@element-plus/icons-vue'
-const ElementPlusIconsVue = { Download, Upload, Plus, VideoPause, VideoPlay, RefreshRight, FolderOpened, Delete, Folder, Close, CircleCheckFilled, Setting, Sunny, Moon, Document, VideoCamera, Link }
+import { Plus, VideoPause, VideoPlay, RefreshRight, FolderOpened, Delete, Folder, Close } from '@element-plus/icons-vue'
+const ElementPlusIconsVue = { Plus, VideoPause, VideoPlay, RefreshRight, FolderOpened, Delete, Folder, Close }
 import App from './App.vue'
 import i18n from './i18n'
 import './styles.css'
